@@ -1,14 +1,14 @@
 # Team brief
 Business case: README.md, section 1 (merged into dev on 2026-11-11)
 Use case: the Operations Manager decides crew hours per shift the evening before, using a system-wide hourly forecast for tomorrow (README, Solution)
-Notebook: notebooks/bike_demand_forecast.ipynb (original, frozen); notebooks/max_iter_and_gate.ipynb (max_iter, gate sensitivity, runtimes)
+Notebook: notebooks/bike_demand_forecast.ipynb (original, frozen); notebooks/max_iter_and_gate.ipynb (max_iter, gate sensitivity, runtimes); notebooks/gate_improvement.ipynb (trend features and model settings that pass the gate, task 03)
 
 ## Data, features and model
 Target: cnt | Problem type: regression | ID column: ts (timestamp from dteday + hr, built in clean_data)
 Feature groups: calendar: hr, weekday, mnth, season, holiday, workingday -> passthrough (tree model; notebook used raw integers)
-Feature groups: past_demand: lag_48, lag_168, mean_168_to_cutoff, lag_24_before_cutoff, last_hour_before_cutoff -> passthrough (built in clean_data with fixed past-only rules)
+Feature groups: past_demand: lag_48, lag_168, mean_168_to_cutoff, lag_24_before_cutoff, last_hour_before_cutoff, same_hour_mean_4w, mean_24_to_cutoff, trend_7_vs_28 -> passthrough (built in clean_data with fixed past-only rules)
 Excluded columns: instant (row number), dteday (replaced by ts), yr (not used in notebook), casual and registered (sum to the target), weathersit, temp, atemp, hum, windspeed (unknown the evening before), is_imputed (reveals the target)
-Model: HistGradientBoostingRegressor, loss="quantile", quantile=2/3, learning_rate=0.05, max_leaf_nodes=31, min_samples_leaf=40, early_stopping=False (default shuffles a hold-out and leaks the future; notebook cell 17), max_iter=300 (selected on the validation split in notebooks/max_iter_and_gate.ipynb)
+Model: HistGradientBoostingRegressor, loss="quantile", quantile=2/3, learning_rate=0.03, max_leaf_nodes=7, min_samples_leaf=20, early_stopping=False (default shuffles a hold-out and leaks the future; notebook cell 17), max_iter=600 (learning_rate, max_leaf_nodes, min_samples_leaf and max_iter selected on the validation split in notebooks/gate_improvement.ipynb; validation weighted_mae_ratio 0.804)
 Metric: weighted_mae (under-forecast weight 2.0), key in evaluate_model output: ["weighted_mae_ratio"] (model / same hour last week), quality gate: <= 0.85 (README, Goal and success metrics)
 Split: chronological, no shuffling: test 0.126 and validation 0.126, both of the full dataset (about Q3 2012 validation, Q4 2012 test); random_state 42 (model only)
 Validation rules: required columns present; no duplicate ts; hr in 0..23; cnt non-negative integer; cnt = casual + registered (training mode only); holiday and workingday in {0, 1} (notebook section 1; README risk: data quality)
@@ -23,8 +23,8 @@ Settings: config.yaml, read by src/config.py into SETTINGS in src/main.py, secti
 Environment: environment.yml, Python 3.12: pandas, numpy, scikit-learn, joblib, pyyaml, python-dotenv, wandb, fastapi, uvicorn, pydantic>=2, dvc=3.67.1; dev tools pytest, pytest-cov, flake8, httpx, conda-lock; notebook tools matplotlib and ipykernel (notebooks only, never imported in src/); detect-secrets is not on conda-forge and is installed with pip in CI
 Decisions: split -> chronological, SETTINGS passes time_ordered=True (shuffling leaks the future; notebook section 4)
 Decisions: missing hours -> inserted in clean_data with cnt, casual and registered 0 and is_imputed 1 (notebook section 2; README Data)
-Decisions: lags -> fixed rules relative to 17:00 the day before the target date, in clean_data; training mode drops rows without 7 days of history
-Decisions: inference input -> history up to 17:00 today plus tomorrow's 24 calendar rows; main passes only tomorrow's rows (missing demand) to run_inference; demo file data/inference/inference_input.csv built from hour.csv (TEMP: demo only, README Setup)
+Decisions: lags -> fixed rules relative to 17:00 the day before the target date, in clean_data; training mode drops rows without 4 weeks of history (the 4-week features, task 03)
+Decisions: inference input -> 29 days of history up to 17:00 today plus tomorrow's 24 calendar rows (clean_data warns when rows to forecast lack history); main passes only tomorrow's rows (missing demand) to run_inference; demo file data/inference/inference_input.csv built from hour.csv (TEMP: demo only, README Setup)
 Decisions: gate -> evaluate_model computes weighted_mae for the model and for lag_168 on the validation split and returns their ratio; main logs the gate as met or NOT met and never stops, tunes or relaxes it
 Decisions: negative forecasts -> run_inference and evaluate_model clip predictions at 0 (notebook cells 17 and 20)
 Decisions: split boundaries -> approximately Q3/Q4 2012, about a day off after dropping history rows (accepted; README baseline 104.72 is on exact Q4)
@@ -45,7 +45,7 @@ Rehearsal first: every member runs "Golden repo 3 student end-to-end guide" in t
 Decisions (phase 2): gate -> enforced: a failed gate raises before save_model, so no model is saved, registered or deployed (supersedes the phase-1 "never stops" decision once 03_model_and_gate.md is merged)
 Decisions (phase 2): gate threshold -> stays 0.85; the model is improved until validation weighted_mae_ratio <= 0.85 (option A, time-boxed; a threshold change needs a business reason in README and changelog, decided by the admin only)
 Decisions (phase 2): tracking -> Weights & Biases (W&B); only src/tracking.py (writes) and src/registry.py (reads) import wandb; WANDB_MODE=disabled must never break the pipeline or the API
-Decisions (phase 2): /predict contract -> the request carries raw hourly rows in the hour.csv layout (history up to 16:00 on D - 1 plus the 24 rows of D with empty demand); the API runs clean_data and validate in inference mode and returns D's 24 forecasts with ts; scripts/sample_request.json is such a request
+Decisions (phase 2): /predict contract -> the request carries raw hourly rows in the hour.csv layout (29 days of history up to 16:00 on D - 1 plus the 24 rows of D with empty demand); the API runs clean_data and validate in inference mode and returns D's 24 forecasts with ts; scripts/sample_request.json is such a request
 Decisions (phase 2): settings -> config.yaml (done in task 02: the former SETTINGS keys plus logging, and empty wandb and api sections for tasks 06 and 07); secrets only in .env (laptop), GitHub Secrets/Variables (Actions) and Render Environment (live API)
 Decisions (phase 2): logging -> one logger per module; src/logger.py configures console and logs/pipeline.log once, called from main.py and api.py only
 Decisions (phase 2): merging -> "Create a merge commit" (no squash), so dev and main stay in step; dev and main protected: pull request required, required checks lint and test-and-build once CI exists

@@ -69,7 +69,7 @@ Label: `cnt`, the hourly total of casual and registered rentals, known only afte
 
 Refresh: the UCI file is a fixed snapshot. In the scenario, new data enters at the nightly 18:00 batch, and a Data Engineering team owns ingestion, validation and versioning.
 
-Inputs: calendar variables, `lag_48`, `lag_168`, the 7-day mean ending at the 17:00 cutoff, same hour yesterday (only for hours before 17:00) and the last hour before the cutoff (16:00). Weather, `casual`, `registered` and `is_imputed` are excluded.
+Inputs: calendar variables, `lag_48`, `lag_168`, the 7-day mean ending at the 17:00 cutoff, same hour yesterday (only for hours before 17:00), the last hour before the cutoff (16:00), and three level and trend features: the same hour averaged over the last 4 weeks, the 24-hour mean ending at 16:00, and the last 7 days' level divided by the last 28 days' level. Every input uses only rentals up to 16:00 the day before, so each forecast needs 29 days of hourly history. Weather, `casual`, `registered` and `is_imputed` are excluded.
 
 Personal data: none. The data is aggregated hourly counts with no customer identifiers. Production access would still need security and governance controls.
 
@@ -94,7 +94,7 @@ Limitation: training data covers 2011 to 2012, so recent operational data is nee
 | Unauthorised access or misuse | Authentication, role-based access control, logging of roster decisions |
 
 ### Open gaps
-- **Quality gate not met:** the model is 7 % better than same hour last week on validation (ratio 0.927), not the 15 % the gate requires (section 3). Next step: test a level-relative target, retraining on the most recent months, or a shorter validation window.
+- **Margin to the gate:** the model is 20 % better than same hour last week on validation (ratio 0.804, gate 0.85, section 3). It still under-forecasts a rising demand level (43 % of validation hours under-forecast, against the 1/3 the 2/3 quantile aims for), so a stronger trend than in 2012 could push the ratio back over the gate. Next step: watch the ratio on every retraining (W&B tracking, task 06).
 - **Gate reported, not enforced:** `main` logs whether the gate is met but always saves the model and writes the forecast; the fallback (same hour last week, then the weekday by hour average) and the input freshness check are not built yet.
 - Idle crew hour and overtime baselines are measured in the first four pilot weeks (client rosters and payroll records); the 10 % idle-hour target is an assumption to agree with the client.
 - The 2x under-forecast weight and the 15% threshold are assumptions to validate with the client (the sensitivity check at 1.5 and 3 shows the decision does not depend on the weight).
@@ -117,7 +117,7 @@ Limitation: training data covers 2011 to 2012, so recent operational data is nee
    Check: the prompt starts with `(bike-demand)` and `python --version` shows 3.12. If `environment.yml` changes later: `conda env update -f environment.yml --prune`
 3. In VS Code: `>Python: Select Interpreter`, pick `bike-demand`.
 4. Download `hour.csv` (UCI Bike Sharing Dataset) and place it in `data/raw/`.
-5. Build the demo inference file. There is no real "tomorrow" in a fixed 2012 dataset, so this takes the 8 days before 2012-12-20 (history ending at 16:00 the day before) plus that day's 24 hours with the demand removed:
+5. Build the demo inference file. There is no real "tomorrow" in a fixed 2012 dataset, so this takes the 29 days before 2012-12-20 (history ending at 16:00 the day before; the 4-week features need it) plus that day's 24 hours with the demand removed:
    ```bash
    python -c "
    import pandas as pd
@@ -125,7 +125,7 @@ Limitation: training data covers 2011 to 2012, so recent operational data is nee
    raw = pd.read_csv('data/raw/hour.csv')
    date = pd.Timestamp('2012-12-20')
    d = pd.to_datetime(raw['dteday'])
-   keep = (d >= date - pd.Timedelta(days=8)) & (d <= date) & ~((d == date - pd.Timedelta(days=1)) & (raw['hr'] >= 17))
+   keep = (d >= date - pd.Timedelta(days=29)) & (d <= date) & ~((d == date - pd.Timedelta(days=1)) & (raw['hr'] >= 17))
    demo = raw[keep].copy()
    demo.loc[pd.to_datetime(demo['dteday']) == date, ['casual', 'registered', 'cnt']] = None
    demo.to_csv('data/inference/inference_input.csv', index=False)
@@ -180,15 +180,24 @@ Same key name, separate copies: your laptop, GitHub and Render cannot read each 
 
 | Evidence | Value | Source |
 | --- | --- | --- |
-| Validation `weighted_mae`, model and same hour last week | 79.58 vs 85.88 rentals per hour (July to September 2012) | `main` log |
-| `weighted_mae_ratio` and gate status (threshold 0.85) | 0.927: **not met** | `main` log |
-| Sensitivity at `under_weight` 1.5 and 3 | 0.926 and 0.927: the decision does not change | `notebooks/max_iter_and_gate.ipynb` |
-| Training time and time to forecast one day | 8.2 s training; the whole run, including the 24-hour forecast, about 9 s | `main` log, notebook |
-| Size of the system: modules, tests, branch coverage | 9 modules, 112 tests, 99 % | pytest output |
+| Validation `weighted_mae`, model and same hour last week | 67.92 vs 84.45 rentals per hour (July to September 2012) | `main` log |
+| `weighted_mae_ratio` and gate status (threshold 0.85) | 0.804: **met** | `main` log |
+| Sensitivity at `under_weight` 1.5 and 3 | 0.823 and 0.781: the decision does not change | `notebooks/gate_improvement.ipynb` |
+| Test split, scored once after the choice | ratio 0.713 (75.7 vs 106.2 rentals per hour, October to December 2012) | `notebooks/gate_improvement.ipynb` |
+| Training time and time to forecast one day | 2.4 s training; the whole run, including the 24-hour forecast, about 7 s | `main` log |
+| Size of the system: modules, tests, branch coverage | 11 modules, 128 tests, 99 % | pytest output |
 
-`max_iter` was re-selected on the validation split in the exploratory notebook (300 instead of the provisional 622, which overfits the 2011 demand level), and two cutoff-safe features were added (same hour yesterday before 17:00, last hour before the cutoff). Together they moved the ratio from 1.296 to 0.927. The test split was scored only once, in the notebook, and was never used for choices.
+How the ratio got below the gate, all chosen on the validation split:
 
-**Value, cost and complexity.** The value today is mostly in the checks, not yet in the model: the model beats same hour last week by 7 %, short of the 15 % gate, and the pipeline says so in every run instead of hiding it. What already works is the safety net: every run validates the data, inserts and flags missing hours, enforces the 17:00 cutoff (a leakage test proves no feature reads later data), and reports the gate on hours the model never saw. The cost is small: a full run takes about 9 seconds, far inside the 18:00 to 18:30 window, so the EUR 20 to 100 per month infrastructure estimate is generous. The complexity is the real price: nine modules, 112 tests and the team rules to maintain, against one notebook. That is worth paying only if the model passes the gate; until then the honest recommendation is to keep planning with same hour last week and use the pipeline to test the next model ideas safely.
+| Step | Validation ratio | Evidence |
+| --- | --- | --- |
+| Original three past-demand features, `max_iter` 622 | 1.296 | `notebooks/max_iter_and_gate.ipynb` |
+| Same hour yesterday and last hour before the cutoff added, `max_iter` 300 | 0.927 | `notebooks/max_iter_and_gate.ipynb` |
+| Three level and trend features added, smaller trees (7 leaves, `learning_rate` 0.03, `min_samples_leaf` 20, `max_iter` 600) | 0.804 | `notebooks/gate_improvement.ipynb` |
+
+Neither change works alone: the new features with the old trees give 0.933, the small trees without the new features 0.99 to 1.04. `max_iter` 600 sits in the middle of a plateau (0.80 to 0.81 from 500 to 1000 iterations), so the result does not depend on one lucky setting. 2-week versions of the features stay at 0.85 to 0.88, so the 4-week history is needed. The test split was scored only once, in the notebook, for the configuration already chosen, and was never used for choices.
+
+**Value, cost and complexity.** The model now passes the gate: it beats same hour last week by 20 % on validation and by 29 % on the test period, scored once. The safety net makes that number trustworthy: every run validates the data, inserts and flags missing hours, enforces the 17:00 cutoff (a leakage test proves no feature, including the three new ones, reads later data), and reports the gate on hours the model never saw. The cost is small: a full run takes about 7 seconds, far inside the 18:00 to 18:30 window, so the EUR 20 to 100 per month infrastructure estimate is generous. The complexity is the real price: eleven modules, 128 tests and the team rules to maintain, against one notebook. It pays off once the gate is enforced (a failed gate saves no model) and the release path is built, so a weaker model can never reach the roster.
 
 ### README agrees with the settings
 | Item | README | Setting (`config.yaml`) | Agrees |
@@ -223,7 +232,8 @@ Current state after assignment 1. Phase 2 files (marked *planned*) are added by 
 ├── reports/predictions.csv             # tomorrow's 24 forecasts (ignored by Git)
 ├── notebooks/
 │   ├── bike_demand_forecast.ipynb      # original notebook, kept frozen for comparison
-│   └── max_iter_and_gate.ipynb         # max_iter, gate sensitivity, runtimes (imports src/)
+│   ├── max_iter_and_gate.ipynb         # max_iter, gate sensitivity, runtimes (imports src/)
+│   └── gate_improvement.ipynb          # trend features and model settings that pass the gate (imports src/)   Daniel Rodriguez
 ├── src/
 │   ├── main.py          # orchestrates every step, split and quality gate          Sebastian Gollhofer
 │   ├── config.py        # reads config.yaml and the optional .env                  Sebastian Gollhofer

@@ -39,15 +39,19 @@ features:
     - "mean_168_to_cutoff"
     - "lag_24_before_cutoff"
     - "last_hour_before_cutoff"
+    - "same_hour_mean_4w" # same hour on D - 7, D - 14, D - 21, D - 28
+    - "mean_24_to_cutoff" # 24 hours ending at 16:00 on D - 1
+    - "trend_7_vs_28" # last 7 days level / last 28 days level, both up to 16:00 on D - 1
 
 model:
   # HistGradientBoostingRegressor
   loss: "quantile"
   quantile: 0.6666666666666666 # 2/3: under-forecasts cost twice as much as over-forecasts
-  learning_rate: 0.05
-  max_iter: 300 # selected on validation in notebooks/max_iter_and_gate.ipynb
-  max_leaf_nodes: 31
-  min_samples_leaf: 40
+  # learning_rate, max_iter, max_leaf_nodes, min_samples_leaf selected on validation in notebooks/gate_improvement.ipynb
+  learning_rate: 0.03
+  max_iter: 600 # middle of the 500 to 1000 plateau (ratio 0.80 to 0.81), not the single best value
+  max_leaf_nodes: 7 # small trees: fewer splits tied to the 2011 demand level
+  min_samples_leaf: 20
   early_stopping: false # the default shuffles a hold-out and leaks the future
 
 evaluation:
@@ -73,6 +77,9 @@ validation:
     - "mean_168_to_cutoff"
     - "lag_24_before_cutoff"
     - "last_hour_before_cutoff"
+    - "same_hour_mean_4w"
+    - "mean_24_to_cutoff"
+    - "trend_7_vs_28"
   id_column: "ts"
   value_ranges:
     hr: [0, 23]

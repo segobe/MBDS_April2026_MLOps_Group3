@@ -12,6 +12,13 @@ import pandas as pd
 
 logger = logging.getLogger(__name__)
 
+# Features that need history; training drops rows without them, inference warns when tomorrow lacks them
+HISTORY_FEATURES = [
+    "lag_48", "lag_168", "mean_168_to_cutoff", "same_hour_mean_4w", "mean_24_to_cutoff", "trend_7_vs_28",
+]
+# Days of hourly history before date D that fill every feature of D (4 weeks up to 16:00 on D - 1)
+MIN_HISTORY_DAYS = 29
+
 
 def _check_inputs(df: pd.DataFrame, target_column: str | None, cutoff_hour: int, demand_column: str) -> None:
     """Stop early when the raw frame or the cleaning settings cannot be used.
@@ -113,8 +120,30 @@ def _fill_day_flags(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+def _last_hour_before_cutoff(ts: pd.Series, cutoff_hour: int) -> pd.Series:
+    """Return, for each row, the timestamp of hour cutoff_hour - 1 on the day before.
+
+    Inputs: ts, the row timestamps; cutoff_hour, the first hour on D - 1 that features may not use.
+    Outputs: a Series of timestamps (16:00 on D - 1 for the 17:00 cutoff).
+    Why: every window feature ends at this hour, the last one known when the forecast is made.
+    """
+    return ts.dt.normalize() - pd.Timedelta(days=1) + pd.Timedelta(hours=cutoff_hour - 1)
+
+
+def _mean_up_to(demand: pd.Series, ts: pd.Series, window_end: pd.Series, hours: int) -> pd.Series:
+    """Return the mean demand of the given number of hours ending at each row's window_end.
+
+    Inputs: demand, hourly demand; ts, its timestamps; window_end, the last hour of each row's window;
+        hours, the window length.
+    Outputs: a Series aligned with the rows; missing where fewer than hours hours exist.
+    Why: one rule for every level feature, so all of them stop at the same cutoff.
+    """
+    rolling = pd.Series(demand.rolling(hours, min_periods=hours).mean().to_numpy(), index=ts)
+    return window_end.map(rolling)
+
+
 def _add_past_demand_features(df: pd.DataFrame, demand_column: str, cutoff_hour: int) -> pd.DataFrame:
-    """Add the five past-demand features, each using only hours before cutoff_hour on D - 1.
+    """Add the five original past-demand features, each using only hours before cutoff_hour on D - 1.
 
     Inputs: df, the completed calendar sorted by ts; demand_column, the demand to read;
         cutoff_hour, the first hour on D - 1 that features may not use.
@@ -126,14 +155,50 @@ def _add_past_demand_features(df: pd.DataFrame, demand_column: str, cutoff_hour:
         (notebooks/max_iter_and_gate.ipynb).
     """
     demand = df[demand_column]
+    window_end = _last_hour_before_cutoff(df["ts"], cutoff_hour)
     df["lag_48"] = demand.shift(48)
     df["lag_168"] = demand.shift(168)
     df["lag_24_before_cutoff"] = demand.shift(24).where(df["hr"] < cutoff_hour)
-    window_mean = pd.Series(demand.rolling(168, min_periods=168).mean().to_numpy(), index=df["ts"])
-    window_end = df["ts"].dt.normalize() - pd.Timedelta(days=1) + pd.Timedelta(hours=cutoff_hour - 1)
-    df["mean_168_to_cutoff"] = window_end.map(window_mean)
+    df["mean_168_to_cutoff"] = _mean_up_to(demand, df["ts"], window_end, 168)
     df["last_hour_before_cutoff"] = window_end.map(pd.Series(demand.to_numpy(), index=df["ts"]))
     return df
+
+
+def _add_trend_features(df: pd.DataFrame, demand_column: str, cutoff_hour: int) -> pd.DataFrame:
+    """Add three level and trend features, each using only hours before cutoff_hour on D - 1.
+
+    Inputs: df, the frame with mean_168_to_cutoff; demand_column, the demand to read;
+        cutoff_hour, the first hour on D - 1 that features may not use.
+    Outputs: the same frame with same_hour_mean_4w (same hour on D - 7, D - 14, D - 21, D - 28),
+        mean_24_to_cutoff (24 hours ending at cutoff_hour - 1 on D - 1) and trend_7_vs_28
+        (mean_168_to_cutoff divided by the 672-hour mean to the same hour).
+    Why: demand rises from 2011 to summer 2012 and trees cannot forecast above levels they have seen;
+        these features tell the model how far the recent level is above the past month, lowering the
+        validation ratio from 0.927 to about 0.79 (notebooks/gate_improvement.ipynb).
+    """
+    demand = df[demand_column]
+    window_end = _last_hour_before_cutoff(df["ts"], cutoff_hour)
+    df["same_hour_mean_4w"] = sum(demand.shift(168 * week) for week in range(1, 5)) / 4
+    df["mean_24_to_cutoff"] = _mean_up_to(demand, df["ts"], window_end, 24)
+    df["trend_7_vs_28"] = df["mean_168_to_cutoff"] / _mean_up_to(demand, df["ts"], window_end, 672)
+    return df
+
+
+def _warn_short_history(df: pd.DataFrame, demand_column: str) -> None:
+    """In inference mode, warn when rows to forecast lack a history feature.
+
+    Inputs: df, the frame with every feature; demand_column, empty on the rows to forecast.
+    Outputs: none; logs a warning with the number of affected rows.
+    Why: the model still predicts with missing features, but worse; the warning makes a short
+        inference file visible instead of silently lowering forecast quality.
+    """
+    to_forecast = df[demand_column].isna()
+    short = int((to_forecast & df[HISTORY_FEATURES].isna().any(axis=1)).sum())
+    if short > 0:
+        logger.warning(
+            "%d rows to forecast lack past-demand features. Send at least %d days of hourly history "
+            "before the forecast date. Check SETTINGS['paths']['inference_data'].", short, MIN_HISTORY_DAYS,
+        )
 
 
 def _drop_incomplete_rows(df: pd.DataFrame, target_column: str | None) -> pd.DataFrame:
@@ -141,12 +206,12 @@ def _drop_incomplete_rows(df: pd.DataFrame, target_column: str | None) -> pd.Dat
 
     Inputs: df, the frame with past-demand features; target_column, the target or None in inference mode.
     Outputs: the kept rows with a fresh index; in inference mode, df unchanged.
-    Why: training needs complete rows (brief: 7 days of history); inference must keep tomorrow's rows.
+    Why: training needs complete rows (4 weeks of history for the trend features); inference must keep
+        tomorrow's rows.
     """
     if target_column is None:
         return df
-    required = [target_column, "lag_48", "lag_168", "mean_168_to_cutoff"]
-    kept = df.dropna(subset=required).reset_index(drop=True)
+    kept = df.dropna(subset=[target_column, *HISTORY_FEATURES]).reset_index(drop=True)
     logger.info("Dropped %d rows without full history", len(df) - len(kept))
     return kept
 
@@ -159,8 +224,8 @@ def clean_dataframe(
     Inputs: df_raw, the raw hourly frame (hour.csv layout); target_column, the target in training mode,
         None in inference mode; cutoff_hour, from SETTINGS['cleaning']['cutoff_hour'];
         demand_column, from SETTINGS['cleaning']['demand_column'].
-    Outputs: a new frame with all original columns plus ts, is_imputed and the five past-demand features
-        (see _add_past_demand_features).
+    Outputs: a new frame with all original columns plus ts, is_imputed and the eight past-demand features
+        (see _add_past_demand_features and _add_trend_features).
     Raises: ValueError for any broken input (see _check_inputs and _build_timestamp).
     Why: fixed past-only rules, so the 17:00 cutoff from README Solution holds before the split.
     """
@@ -173,6 +238,9 @@ def clean_dataframe(
     # demand 0. No feature of date D reads them (test_unit_no_leakage_after_cutoff), and main predicts only
     # rows with missing demand.
     df = _add_past_demand_features(df, demand_column, cutoff_hour)
+    df = _add_trend_features(df, demand_column, cutoff_hour)
+    if target_column is None:
+        _warn_short_history(df, demand_column)
     df = _drop_incomplete_rows(df, target_column)
     logger.info("Cleaned %d raw rows into %d rows", len(df_raw), len(df))
     return df
