@@ -44,3 +44,6 @@ models/**
 reports/**
 !reports/
 !reports/README.md
+
+# Logs: written by src/logger.py on every run, kept by CI as an artifact
+logs/

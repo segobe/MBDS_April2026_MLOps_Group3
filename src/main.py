@@ -3,7 +3,7 @@
 Serves README "1. Business case": Solution (nightly batch, a forecast for every hour of tomorrow)
 and Goal and success metrics (quality gate: weighted_mae_ratio <= 0.85 on the validation split).
 Orchestrates only: the logic here is the split, the gate check and the selection of tomorrow's rows;
-every setting lives in SETTINGS below (moved to config.yaml in Session 10, same keys).
+every setting comes from config.yaml (loaded into SETTINGS below), secrets from the environment or .env.
 """
 import logging
 from pathlib import Path
@@ -12,10 +12,12 @@ import pandas as pd
 from sklearn.model_selection import train_test_split
 
 from src.clean_data import clean_dataframe
+from src.config import load_config, load_env
 from src.evaluate import evaluate_model
 from src.features import get_feature_preprocessor
 from src.infer import run_inference
 from src.load_data import load_raw_data
+from src.logger import setup_logging
 from src.train import train_model
 from src.utils import load_csv, load_model, save_csv, save_model
 from src.validate import validate_dataframe
@@ -24,42 +26,7 @@ logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
-SETTINGS = {
-    "paths": {
-        "raw_data": "data/raw/hour.csv",
-        "processed_data": "data/processed/clean.csv",
-        "model": "models/model.joblib",
-        "inference_data": "data/inference/inference_input.csv",
-        "predictions": "reports/predictions.csv",
-    },
-    "problem": {"target_column": "cnt", "problem_type": "regression", "id_column": "ts"},
-    "split": {"test_size": 0.126, "val_size": 0.126, "random_state": 42, "stratify": False, "time_ordered": True},
-    "cleaning": {"cutoff_hour": 17, "demand_column": "cnt"},
-    "features": {
-        "calendar_columns": ["hr", "weekday", "mnth", "season", "holiday", "workingday"],
-        "past_demand_columns": [
-            "lag_48", "lag_168", "mean_168_to_cutoff", "lag_24_before_cutoff", "last_hour_before_cutoff",
-        ],
-    },
-    "model": {
-        "loss": "quantile", "quantile": 2 / 3, "learning_rate": 0.05, "max_iter": 300,
-        "max_leaf_nodes": 31, "min_samples_leaf": 40, "early_stopping": False,
-    },
-    "evaluation": {"under_weight": 2.0, "baseline_column": "lag_168"},
-    "validation": {
-        "required_columns": [
-            "dteday", "hr", "weekday", "mnth", "season", "holiday", "workingday",
-            "cnt", "casual", "registered", "ts", "is_imputed",
-            "lag_48", "lag_168", "mean_168_to_cutoff", "lag_24_before_cutoff", "last_hour_before_cutoff",
-        ],
-        "id_column": "ts",
-        "value_ranges": {"hr": [0, 23], "cnt": [0, None]},
-        "allowed_values": {"holiday": [0, 1], "workingday": [0, 1]},
-        "integer_columns": ["cnt"],
-        "sum_rules": {"cnt": ["casual", "registered"]},
-    },
-    "quality_gate": {"metric_key": "weighted_mae_ratio", "comparison": "<=", "threshold": 0.85},
-}
+SETTINGS = load_config(PROJECT_ROOT / "config.yaml")
 
 
 def _check_split_inputs(
@@ -279,16 +246,17 @@ def _run_inference(paths: dict[str, Path]) -> None:
 
 
 def main() -> None:
-    """Run the whole pipeline from SETTINGS: train, check the gate, forecast tomorrow.
+    """Run the whole pipeline from config.yaml: train, check the gate, forecast tomorrow.
 
-    Inputs: none; every value comes from SETTINGS.
-    Outputs: none; writes the processed data, the model and the predictions.
+    Inputs: none; every value comes from SETTINGS (config.yaml), secrets from the environment or .env.
+    Outputs: none; writes the processed data, the model, the predictions and logs/pipeline.log.
     Why: one command that teammates, CI and the nightly batch all run the same way.
     """
-    # 1. The only logging setup in the project
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    # 2. Resolve every path against PROJECT_ROOT
+    # 1. Resolve every path against PROJECT_ROOT
     paths = _resolve_paths(SETTINGS["paths"])
+    # 2. The only logging setup of the pipeline: console and log file; then local secrets, if any
+    setup_logging(paths["log_file"], SETTINGS["logging"]["level"])
+    load_env(PROJECT_ROOT / ".env")
     # 3 to 8. Load, clean, validate, save, split, train, save the model, check the gate
     _run_training(paths)
     # 9. Inference for tomorrow

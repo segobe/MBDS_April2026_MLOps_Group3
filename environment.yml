@@ -1,4 +1,5 @@
 # Shared conda environment for the bike demand pipeline: conda env create -f environment.yml
+# After a change: conda env update -f environment.yml --prune
 name: bike-demand
 channels:
   - conda-forge
@@ -9,12 +10,22 @@ dependencies:
   - numpy
   - scikit-learn
   - joblib
+  - pyyaml            # config.yaml (src/config.py)
+  - python-dotenv     # .env on the laptop (src/config.py)
+  - wandb             # tracking and registry (src/tracking.py, src/registry.py only)
+# serving: src/api.py
+  - fastapi
+  - uvicorn
+  - pydantic>=2
+# data versioning: dvc.yaml, .dvc pointers on DagsHub
+  - dvc=3.67.1
 # development tools: check the code, not needed to run it
   - pytest
   - pytest-cov
   - flake8
+  - httpx             # FastAPI TestClient in tests/test_api.py
+  - conda-lock        # writes conda-lock.yml for CI and Docker
+  - pip
 # notebook tools: notebooks/ only, never imported in src/
   - matplotlib
   - ipykernel
-
-

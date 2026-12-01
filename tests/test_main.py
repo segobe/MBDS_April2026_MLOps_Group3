@@ -55,6 +55,7 @@ def _patch_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, inference_d
     files = {
         "raw_data": "raw/hour.csv", "processed_data": "processed/clean.csv", "model": "models/model.joblib",
         "inference_data": "inference/inference_input.csv", "predictions": "reports/predictions.csv",
+        "log_file": "logs/pipeline.log",
     }
     for key, name in files.items():
         monkeypatch.setitem(pipeline.SETTINGS["paths"], key, str(tmp_path / name))
@@ -144,6 +145,7 @@ def test_integration_pipeline_end_to_end(
         pipeline.main()
     predictions = pd.read_csv(tmp_path / "reports" / "predictions.csv", parse_dates=["ts"])
     assert (tmp_path / "processed" / "clean.csv").exists()
+    assert "Quality gate" in (tmp_path / "logs" / "pipeline.log").read_text()
     assert hasattr(load_model(tmp_path / "models" / "model.joblib"), "predict")
     assert list(predictions.columns) == ["ts", "prediction"] and len(predictions) == 24
     assert (predictions["ts"].dt.strftime("%Y-%m-%d") == "2011-03-11").all()
