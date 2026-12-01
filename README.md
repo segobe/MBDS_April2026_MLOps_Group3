@@ -133,7 +133,9 @@ Limitation: training data covers 2011 to 2012, so recent operational data is nee
    ```
    **TEMP: demo only.** These rows may have appeared in training, so the forecast is a demonstration of the pipeline, never out-of-sample evidence.
 
-Data, models and reports are never committed (`.gitignore`).
+6. Optional, only needed once tracking is added: copy `.env.example` to `.env` and fill in your own keys. `.env` stays on your laptop (`.gitignore`); without it the pipeline still runs.
+
+Data, models, reports, logs and `.env` are never committed (`.gitignore`).
 
 ### Test (repo root, `bike-demand` active)
 ```bash
@@ -155,7 +157,18 @@ One command trains, checks the quality gate and forecasts tomorrow. It writes:
 | `models/model.joblib` | The fitted pipeline (feature recipe + model), reused for the forecast |
 | `reports/predictions.csv` | Tomorrow's forecast: `ts` (hour) and `prediction` (rentals), 24 rows |
 
-The log states whether the quality gate is met. Always start the pipeline with `python -m`, not the VS Code Run button. Every setting (paths, cutoff, split, model, gate) lives in `SETTINGS` at the top of `src/main.py`; change values there only.
+Every run also writes its log to `logs/pipeline.log` (console and file, same lines); the log states whether the quality gate is met. Always start the pipeline with `python -m`, not the VS Code Run button. Every setting (paths, cutoff, split, model, gate, log level) lives in `config.yaml`; change values there only, never in the code.
+
+### Configuration and secrets
+| Place | Holds | In Git? |
+| --- | --- | --- |
+| `config.yaml` | Every non-secret setting: paths, target, split, cutoff, features, model, metric, gate, log level | Yes |
+| `.env` (from `.env.example`) | Your own keys on your laptop, for example the W&B key once tracking exists | No |
+| `.dvc/config.local` | Your DagsHub login, once data versioning exists | No |
+| GitHub Secrets and Variables | Keys and names for CI and the release workflow | No |
+| Render Environment | Keys the live API needs (prediction logs) | No |
+
+Same key name, separate copies: your laptop, GitHub and Render cannot read each other's settings. `src/config.py` reads `config.yaml` and, if present, `.env`; a value already set in the environment (CI, Render) is never overwritten. `src/logger.py` sets up logging once for the whole run.
 
 ### Team workflow
 1. Read `TEAM_BRIEF.md` (owners, branch names and shared decisions) and your task file (shared by the admin)
@@ -178,7 +191,7 @@ The log states whether the quality gate is met. Always start the pipeline with `
 **Value, cost and complexity.** The value today is mostly in the checks, not yet in the model: the model beats same hour last week by 7 %, short of the 15 % gate, and the pipeline says so in every run instead of hiding it. What already works is the safety net: every run validates the data, inserts and flags missing hours, enforces the 17:00 cutoff (a leakage test proves no feature reads later data), and reports the gate on hours the model never saw. The cost is small: a full run takes about 9 seconds, far inside the 18:00 to 18:30 window, so the EUR 20 to 100 per month infrastructure estimate is generous. The complexity is the real price: nine modules, 112 tests and the team rules to maintain, against one notebook. That is worth paying only if the model passes the gate; until then the honest recommendation is to keep planning with same hour last week and use the pipeline to test the next model ideas safely.
 
 ### README agrees with the settings
-| Item | README | Setting (`SETTINGS` in `src/main.py`) | Agrees |
+| Item | README | Setting (`config.yaml`) | Agrees |
 | --- | --- | --- | --- |
 | Metric and gate | `weighted_mae`, ratio <= 0.85 | `quality_gate`: `weighted_mae_ratio`, `<=`, 0.85 | ✓ |
 | Under-forecast weight | 2 (with sensitivity) | `evaluation.under_weight` = 2.0, `model.quantile` = 2/3 | ✓ |
@@ -197,8 +210,9 @@ Current state after assignment 1. Phase 2 files (marked *planned*) are added by 
 ├── .github/
 │   ├── pull_request_template.md
 │   └── workflows/                      # planned: ci.yml, deploy.yml, release-guard.yml
-├── config.yaml                         # planned: all non-secret settings (today: SETTINGS in src/main.py)
-├── .env.example                        # names of secrets only, never values
+├── config.yaml                         # all non-secret settings, read by src/config.py
+├── .env.example                        # names of secrets only, never values (copy to .env)
+├── logs/pipeline.log                   # written by every run (ignored by Git)
 ├── environment.yml                     # dependencies, Python 3.12 pinned
 ├── .flake8 / pytest.ini                # quality tool settings (120 characters, tests in tests/)
 ├── data/                               # never committed; planned: .dvc pointers to DagsHub
@@ -212,6 +226,8 @@ Current state after assignment 1. Phase 2 files (marked *planned*) are added by 
 │   └── max_iter_and_gate.ipynb         # max_iter, gate sensitivity, runtimes (imports src/)
 ├── src/
 │   ├── main.py          # orchestrates every step, split and quality gate          Sebastian Gollhofer
+│   ├── config.py        # reads config.yaml and the optional .env                  Sebastian Gollhofer
+│   ├── logger.py        # console and logs/pipeline.log, set up once               Sebastian Gollhofer
 │   ├── utils.py         # CSV and model read/write helpers                         Daniel Rodriguez
 │   ├── load_data.py     # reads the raw CSV                                         Daniel Rodriguez
 │   ├── clean_data.py    # hourly calendar, 17:00 cutoff features, no leakage        Sebastian Gollhofer
@@ -223,4 +239,4 @@ Current state after assignment 1. Phase 2 files (marked *planned*) are added by 
 └── tests/               # one test file per module, unit and integration tests
 ```
 
-Planned in phase 2: `src/config.py`, `src/logger.py`, `src/tracking.py`, `src/registry.py`, `src/api.py`, `Dockerfile`, `.dockerignore`, `conda-lock.yml`, `dvc.yaml`, `dvc.lock`, `scripts/` (sample request, smoke test, prod model download). Each owner adds their files to this tree in their pull request.
+Planned in phase 2: `src/tracking.py`, `src/registry.py`, `src/api.py`, `Dockerfile`, `.dockerignore`, `conda-lock.yml`, `dvc.yaml`, `dvc.lock`, `scripts/` (sample request, smoke test, prod model download). Each owner adds their files to this tree in their pull request.
