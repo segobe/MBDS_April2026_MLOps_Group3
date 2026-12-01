@@ -33,14 +33,15 @@ def _make_raw_df(days: int) -> pd.DataFrame:
 
 
 def _make_inference_df() -> pd.DataFrame:
-    """Build the agreed inference file: 9 days of history up to 16:00 on D - 1, plus day D with empty demand.
+    """Build the agreed inference file: 29 days of history up to 16:00 on D - 1, plus day D with empty demand.
 
     Inputs: none.
     Outputs: DataFrame in the hour.csv layout; the last 24 rows (2011-03-11) have no demand.
-    Why: mirrors the 18:00 export from TEAM_BRIEF (inference input), including the missing evening hours.
+    Why: mirrors the 18:00 export from TEAM_BRIEF (inference input), including the missing evening hours;
+        29 days is the history the 4-week features need.
     """
-    df = _make_raw_df(70).iloc[60 * 24:].reset_index(drop=True)
-    df.loc[df.index >= 9 * 24, ["casual", "registered", "cnt"]] = np.nan
+    df = _make_raw_df(70).iloc[40 * 24:].reset_index(drop=True)
+    df.loc[df.index >= 29 * 24, ["casual", "registered", "cnt"]] = np.nan
     evening_before = (df["dteday"] == "2011-03-10") & (df["hr"] >= 17)
     return df[~evening_before]
 

@@ -55,6 +55,18 @@ def test_unit_cutoff_features_known_values() -> None:
     assert row["last_hour_before_cutoff"] == 184
 
 
+def test_unit_trend_features_known_values() -> None:
+    """Trend features for day 29 at 10:00 (t = 706) match the hand-computed values."""
+    out = clean_dataframe(_make_hourly_df(31), target_column="cnt", cutoff_hour=17)
+    row = out.loc[out["ts"] == pd.Timestamp("2011-01-30 10:00")].iloc[0]
+    # same hour on D - 7, D - 14, D - 21, D - 28: (538 + 370 + 202 + 34) / 4
+    assert row["same_hour_mean_4w"] == pytest.approx(286.0)
+    # 24 hours ending at 16:00 on D - 1 (t = 688): mean of 665..688
+    assert row["mean_24_to_cutoff"] == pytest.approx(676.5)
+    # mean of 521..688 (168 hours) divided by mean of 17..688 (672 hours)
+    assert row["trend_7_vs_28"] == pytest.approx(604.5 / 352.5)
+
+
 @pytest.mark.parametrize("hour, expected", [(16, 184), (17, None), (23, None)])
 def test_unit_lag_24_only_before_cutoff(hour: int, expected: int | None) -> None:
     """Same hour yesterday is used up to hour 16 and missing from the cutoff hour on (it is after 17:00 on D - 1)."""
@@ -67,11 +79,14 @@ def test_unit_lag_24_only_before_cutoff(hour: int, expected: int | None) -> None
 
 
 def test_unit_training_mode_drops_warm_up_rows() -> None:
-    """Training mode keeps only rows with full history: 48 of 240, from day 8 on."""
-    out = clean_dataframe(_make_hourly_df(10), target_column="cnt", cutoff_hour=17)
+    """Training mode keeps only rows with full 4-week history: 48 of 744, from day 29 on."""
+    out = clean_dataframe(_make_hourly_df(31), target_column="cnt", cutoff_hour=17)
+    history = [
+        "lag_48", "lag_168", "mean_168_to_cutoff", "same_hour_mean_4w", "mean_24_to_cutoff", "trend_7_vs_28",
+    ]
     assert len(out) == 48
-    assert out["ts"].min() == pd.Timestamp("2011-01-09 00:00")
-    assert out[["lag_48", "lag_168", "mean_168_to_cutoff"]].notna().all().all()
+    assert out["ts"].min() == pd.Timestamp("2011-01-30 00:00")
+    assert out[history].notna().all().all()
 
 
 def test_unit_missing_hour_inserted_and_input_unchanged(caplog: pytest.LogCaptureFixture) -> None:
@@ -113,11 +128,35 @@ def test_unit_inference_mode_keeps_every_row() -> None:
     assert (out["is_imputed"] == 0).all()
 
 
+def test_unit_inference_warns_when_history_is_short(caplog: pytest.LogCaptureFixture) -> None:
+    """With 10 days of history, the 24 rows to forecast lack the 4-week features and a warning names 29 days."""
+    df = _make_hourly_df(11)
+    df.loc[df.index >= 240, ["casual", "registered", "cnt"]] = np.nan
+    with caplog.at_level(logging.WARNING, logger="src.clean_data"):
+        clean_dataframe(df, target_column=None)
+    assert "24 rows to forecast" in caplog.text
+    assert "29 days" in caplog.text
+
+
+def test_unit_inference_full_history_no_warning(caplog: pytest.LogCaptureFixture) -> None:
+    """With 30 days of history before D, every feature of D is filled and no history warning is logged."""
+    df = _make_hourly_df(31)
+    df.loc[df.index >= 30 * 24, ["casual", "registered", "cnt"]] = np.nan
+    with caplog.at_level(logging.WARNING, logger="src.clean_data"):
+        out = clean_dataframe(df, target_column=None)
+    tomorrow = out[out["cnt"].isna()]
+    assert tomorrow[["same_hour_mean_4w", "mean_24_to_cutoff", "trend_7_vs_28"]].notna().all().all()
+    assert "rows to forecast" not in caplog.text
+
+
 def test_unit_no_leakage_after_cutoff() -> None:
     """Scrambling demand from 17:00 on D - 1 onwards leaves every feature of date D unchanged."""
-    df = _make_hourly_df(10)
-    features = ["lag_48", "lag_168", "mean_168_to_cutoff", "lag_24_before_cutoff", "last_hour_before_cutoff"]
-    target_day = pd.Timestamp("2011-01-10")
+    df = _make_hourly_df(31)
+    features = [
+        "lag_48", "lag_168", "mean_168_to_cutoff", "lag_24_before_cutoff", "last_hour_before_cutoff",
+        "same_hour_mean_4w", "mean_24_to_cutoff", "trend_7_vs_28",
+    ]
+    target_day = pd.Timestamp("2011-01-31")
     clean = clean_dataframe(df, target_column=None)
     scrambled = df.copy()
     raw_ts = pd.to_datetime(df["dteday"]) + pd.to_timedelta(df["hr"], unit="h")
