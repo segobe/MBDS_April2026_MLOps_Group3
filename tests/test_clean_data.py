@@ -44,8 +44,8 @@ def _make_hourly_df(days: int) -> pd.DataFrame:
 
 
 def test_unit_cutoff_features_known_values() -> None:
-    """Features for day 8 at 10:00 (t = 202) match the hand-computed values."""
-    out = clean_dataframe(_make_hourly_df(10), target_column="cnt", cutoff_hour=17)
+    """Features for day 8 at 10:00 (t = 202) match the hand-computed values (inference mode keeps every row)."""
+    out = clean_dataframe(_make_hourly_df(10), target_column=None, cutoff_hour=17)
     row = out.loc[out["ts"] == pd.Timestamp("2011-01-09 10:00")].iloc[0]
     assert row["cnt"] == 202
     assert row["lag_48"] == 154
@@ -70,7 +70,7 @@ def test_unit_trend_features_known_values() -> None:
 @pytest.mark.parametrize("hour, expected", [(16, 184), (17, None), (23, None)])
 def test_unit_lag_24_only_before_cutoff(hour: int, expected: int | None) -> None:
     """Same hour yesterday is used up to hour 16 and missing from the cutoff hour on (it is after 17:00 on D - 1)."""
-    out = clean_dataframe(_make_hourly_df(10), target_column="cnt", cutoff_hour=17)
+    out = clean_dataframe(_make_hourly_df(10), target_column=None, cutoff_hour=17)
     row = out.loc[out["ts"] == pd.Timestamp(f"2011-01-09 {hour}:00")].iloc[0]
     if expected is None:
         assert pd.isna(row["lag_24_before_cutoff"])

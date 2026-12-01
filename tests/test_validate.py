@@ -194,9 +194,9 @@ def _make_raw_hourly_df(days: int) -> pd.DataFrame:
 
 
 def test_integration_clean_output_passes() -> None:
-    """clean_dataframe output on 10 synthetic days passes every rule in training mode."""
+    """clean_dataframe output on 31 synthetic days (4 weeks of warm-up) passes every rule in training mode."""
     from src import clean_data
 
-    cleaned = clean_data.clean_dataframe(_make_raw_hourly_df(10), target_column="cnt")
+    cleaned = clean_data.clean_dataframe(_make_raw_hourly_df(31), target_column="cnt")
 
     assert _validate(cleaned, target_column="cnt") is True
