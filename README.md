@@ -20,9 +20,13 @@ Maturity:
 Ownership: Operations Planning owns the business use of the predictions. Data Engineering / ML Engineering owns the technical system (deployment, monitoring, retraining).
 
 ### Problem and baseline
-The Operations Planning and Fleet Management team struggles with potential bicycle shortages in high-demand periods because demand varies with weather, time of day, weekday and season. Too many bicycles in low-demand locations also create unnecessary rebalancing costs.
+Every evening, the Operations Planning and Fleet Management team decides how many crew hours to schedule for each shift of the next day: redistribution drivers, station checks and maintenance. The crew's workload follows rental demand, and demand swings strongly by hour, weekday and season.
 
-The team is assumed to plan from historical reports and operational experience. This process is not verified as Capital Bikeshare's real procedure.
+The team is assumed to plan from historical reports and experience; this is not verified as Capital Bikeshare's real procedure. When tomorrow's demand is under-estimated, the gap is covered with overtime and short-notice call-ins, which cost more than regular hours. When it is over-estimated, scheduled crew sit idle. Both cost money; under-staffing costs more.
+
+The decision this system supports: crew hours per shift for tomorrow, set at about 18:00 with rental data up to 17:00.
+
+From problem to gate, in one line: under-forecasts cause overtime and call-ins (assumed to cost twice as much as idle hours), so the model is scored with `weighted_mae` (under-forecasts weighted 2x), and it may only replace today's rule if it is at least 15 % better than that rule (same hour last week): a `weighted_mae_ratio` of at most 0.85.
 
 Baseline: two simple rules, scored with `weighted_mae` in rentals per hour on the chronological test period (2012-10-01 to 2012-12-31), source: `hour.csv`.
 - Weekday by hour average (uses only data before the test period): 134.98
@@ -33,13 +37,13 @@ Crew KPI baselines: To be measured (client rosters and payroll records).
 ### Goal and success metrics
 The Operations Manager uses the system-wide hourly forecast to decide how many crew hours to schedule per shift, the evening before.
 
-Business KPI: idle crew hours per week, guardrail: overtime and short-notice call-in crew hours per week must not increase, baselines To be measured, source: the client's rosters and payroll records.
+Business KPI: idle crew hours per week, target **10 % lower than the baseline during the six-month pilot** (assumption to agree with the client); guardrail: overtime and short-notice call-in crew hours per week must not increase. Baselines are measured in the first four pilot weeks from the client's rosters and payroll records.
 
 ML metric: `weighted_mae` (under-forecast weighted 2x, assumption to validate) of at most 0.85 x the better simple rule on unseen data, because under-forecasting causes overtime and call-ins, which cost more than idle hours. Release decision checked at weights 1.5, 2 and 3.
 
 | Type | Metric (exact name) | Baseline | Target or threshold |
 | --- | --- | --- | --- |
-| Business KPI | Idle crew hours per week | To be measured | Lower (target to agree with client) |
+| Business KPI | Idle crew hours per week | Measured in the first 4 pilot weeks | 10 % lower during the pilot (assumption to agree with client) |
 | Guardrail KPI | Overtime and short-notice call-in crew hours per week | To be measured | Must not increase |
 | ML metric | `weighted_mae` (rentals per hour, 2x under-forecast, assumption) | 104.72 (same hour last week, test period) | At most 0.85 x the better simple rule, checked at weights 1.5, 2, 3 |
 | Limit | Nightly batch completion | n/a | Run at 18:00, ready by 18:30 (to validate with client) |
@@ -92,8 +96,7 @@ Limitation: training data covers 2011 to 2012, so recent operational data is nee
 ### Open gaps
 - **Quality gate not met:** the model is 7 % better than same hour last week on validation (ratio 0.927), not the 15 % the gate requires (section 3). Next step: test a level-relative target, retraining on the most recent months, or a shorter validation window.
 - **Gate reported, not enforced:** `main` logs whether the gate is met but always saves the model and writes the forecast; the fallback (same hour last week, then the weekday by hour average) and the input freshness check are not built yet.
-- Problem statement still describes station shortages and rebalancing; rewrite it in the team's words to match the crew scheduling decision.
-- Idle crew hour and overtime baselines: To be measured (need client rosters and payroll records); the idle hours target is still to be agreed with the client.
+- Idle crew hour and overtime baselines are measured in the first four pilot weeks (client rosters and payroll records); the 10 % idle-hour target is an assumption to agree with the client.
 - The 2x under-forecast weight and the 15% threshold are assumptions to validate with the client (the sensitivity check at 1.5 and 3 shows the decision does not depend on the weight).
 - Batch times (18:00 run, 18:30 ready) are assumptions to validate with the client's planning routine; the nightly schedule itself is not set up.
 - The 4-week drift window is a starting choice, not yet tested.
@@ -155,9 +158,10 @@ One command trains, checks the quality gate and forecasts tomorrow. It writes:
 The log states whether the quality gate is met. Always start the pipeline with `python -m`, not the VS Code Run button. Every setting (paths, cutoff, split, model, gate) lives in `SETTINGS` at the top of `src/main.py`; change values there only.
 
 ### Team workflow
-1. Read `TEAM_BRIEF.md`: owners, branch names and shared decisions
+1. Read `TEAM_BRIEF.md` (owners, branch names and shared decisions) and your task file (shared by the admin)
 2. Switch to `dev`, run `>Git: Pull`, then `>Git: Create Branch From...`, pick `dev`, and use your branch from the brief
-3. Tests first, then code; open a Pull Request into `dev`. Never commit directly to `dev` or `main`
+3. Tests first, then code; open a Pull Request into `dev`, one teammate reviews. Never commit directly to `dev` or `main` (both are protected)
+4. Merge with **Create a merge commit** (not squash), then delete the branch on GitHub and locally
 
 ## 3. Results and evidence
 
@@ -184,65 +188,39 @@ The log states whether the quality gate is met. Always start the pipeline with `
 | Excluded inputs | weather, `casual`, `registered` | `features`: only calendar and past-demand columns | ✓ |
 
 
-# MLOps Project Skeleton (reference only)
+## 4. Repository structure
 
-This repo is a **map, not a codebase**. Every file is a placeholder: no code, only a short note on
-what the file does, where it sits in the pipeline and which files it talks to.
-
-Create the same folders and files in **your own** project repo, then write the code for **your** use case.
-
-## Stages = branches
-
-| Branch | Stage | Sessions | What it adds |
-|---|---|---|---|
-| `main` (you are here) | 1. Kickoff | 1 to 3 | Folder structure, business case, one placeholder per pipeline step |
-| `stage-2-modular` | 2. Modular code | 4 to 9 | Tests, style and test settings, first CI (Continuous Integration) workflow |
-| `stage-3-cicd` | 3. CI/CD | 10 to 14 | Config loader, logging, experiment tracking, API, Docker, deployment |
-
-Tip: on GitHub, open **Compare** (`main...stage-2-modular`) to see exactly what each stage adds.
-
-## The pipeline at a glance
-
-```text
-                           main.py  (orchestrator, one command)
-                              |
- data/raw/ -> load_data -> clean_data -> validate -> split -> features -> train -> evaluate
-                                                (train/val/test) (recipe)   (fit)   (val split)
-                                                                              |
-                     reports/predictions.csv <- infer <- models/model.joblib (save)
-```
-
-## Stage 1 structure
+Current state after assignment 1. Phase 2 files (marked *planned*) are added by their owners, one pull request per upgrade (order and owners in `TEAM_BRIEF.md`).
 
 ```text
 .
-├── README.md                 # business case, success metrics, how to run
-├── config.yaml               # non-secret settings (paths, target, split sizes)
-├── environment.yml           # dependencies (conda)
-├── .env.example              # names of secrets, never real values
-├── .gitignore                # keeps data, secrets and generated files out of Git
-├── LICENSE
 ├── .github/
-│   └── pull_request_template.md
-├── notebooks/                # the "lab": exploration only
-├── src/                      # the "factory": one job per module
-│   ├── load_data.py          # 1. read raw data
-│   ├── clean_data.py         # 2. stateless cleaning
-│   ├── validate.py           # 3. data quality gate
-│   ├── features.py           # 4. unfitted feature recipe
-│   ├── train.py              # 5. fit the pipeline
-│   ├── evaluate.py           # 6. metrics on unseen data
-│   ├── infer.py              # 7. predictions on new data
-│   ├── utils.py              # shared read and write helpers
-│   └── main.py               # 0. orchestrator: python -m src.main
-├── data/  raw/ processed/ inference/
-├── models/                   # saved model (generated)
-├── reports/                  # predictions, plots (generated)
-└── tests/                    # automated tests (stage 2)
+│   ├── pull_request_template.md
+│   └── workflows/                      # planned: ci.yml, deploy.yml, release-guard.yml
+├── config.yaml                         # planned: all non-secret settings (today: SETTINGS in src/main.py)
+├── .env.example                        # names of secrets only, never values
+├── environment.yml                     # dependencies, Python 3.12 pinned
+├── .flake8 / pytest.ini                # quality tool settings (120 characters, tests in tests/)
+├── data/                               # never committed; planned: .dvc pointers to DagsHub
+│   ├── raw/hour.csv                    # UCI Bike Sharing, downloaded by hand (section 2)
+│   ├── inference/inference_input.csv   # TEMP demo file built from hour.csv (section 2)
+│   └── processed/clean.csv             # written by the pipeline
+├── models/model.joblib                 # written by the pipeline (ignored by Git)
+├── reports/predictions.csv             # tomorrow's 24 forecasts (ignored by Git)
+├── notebooks/
+│   ├── bike_demand_forecast.ipynb      # original notebook, kept frozen for comparison
+│   └── max_iter_and_gate.ipynb         # max_iter, gate sensitivity, runtimes (imports src/)
+├── src/
+│   ├── main.py          # orchestrates every step, split and quality gate          Sebastian Gollhofer
+│   ├── utils.py         # CSV and model read/write helpers                         Daniel Rodriguez
+│   ├── load_data.py     # reads the raw CSV                                         Daniel Rodriguez
+│   ├── clean_data.py    # hourly calendar, 17:00 cutoff features, no leakage        Sebastian Gollhofer
+│   ├── validate.py      # data quality rules, never fixes data                      Daniella Jimenez
+│   ├── features.py      # unfitted feature recipe (calendar + past demand)          Daniel Rodriguez
+│   ├── train.py         # fits the pipeline (quantile loss 2/3)                     Ahsan Shaik
+│   ├── evaluate.py      # weighted_mae and ratio to same hour last week             Sebastiano Cuniberti
+│   └── infer.py         # predictions for tomorrow, clipped at 0                    Daniel Rodriguez
+└── tests/               # one test file per module, unit and integration tests
 ```
 
-## How to use this skeleton
-
-1. Open a file and read its note
-2. Create the equivalent file in your repo
-3. Write your own code: the note describes the job, not the solution
+Planned in phase 2: `src/config.py`, `src/logger.py`, `src/tracking.py`, `src/registry.py`, `src/api.py`, `Dockerfile`, `.dockerignore`, `conda-lock.yml`, `dvc.yaml`, `dvc.lock`, `scripts/` (sample request, smoke test, prod model download). Each owner adds their files to this tree in their pull request.
