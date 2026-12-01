@@ -1,7 +1,7 @@
 # Team brief
 Business case: README.md, section 1 (merged into dev on 2026-11-11)
 Use case: the Operations Manager decides crew hours per shift the evening before, using a system-wide hourly forecast for tomorrow (README, Solution)
-Notebook: notebooks/bike_demand_forecast.ipynb
+Notebook: notebooks/bike_demand_forecast.ipynb (original, frozen); notebooks/max_iter_and_gate.ipynb (max_iter, gate sensitivity, runtimes)
 
 ## Data, features and model
 Target: cnt | Problem type: regression | ID column: ts (timestamp from dteday + hr, built in clean_data)
@@ -14,7 +14,7 @@ Split: chronological, no shuffling: test 0.126 and validation 0.126, both of the
 Validation rules: required columns present; no duplicate ts; hr in 0..23; cnt non-negative integer; cnt = casual + registered (training mode only); holiday and workingday in {0, 1} (notebook section 1; README risk: data quality)
 
 ## Contract details, decisions and owners
-README follow-ups: rewrite problem statement for crew scheduling -> Sebastian Gollhofer; re-select max_iter and check the 0.85 gate at the 17:00 cutoff in an exploratory notebook, then run the gate at weights 1.5 and 3 -> done by Sebastian Gollhofer (notebooks/max_iter_and_gate.ipynb); crew KPI baselines and batch times -> Sebastian Gollhofer with client
+README follow-ups: rewrite problem statement for crew scheduling and set the KPI target -> done by Sebastian Gollhofer (README section 1); re-select max_iter and check the 0.85 gate at the 17:00 cutoff in an exploratory notebook, then run the gate at weights 1.5 and 3 -> done by Sebastian Gollhofer (notebooks/max_iter_and_gate.ipynb); crew KPI baselines (first 4 pilot weeks), agreement on the 10 % idle-hour target and batch times -> Sebastian Gollhofer with client
 features.py signature: get_feature_preprocessor(calendar_columns, past_demand_columns), settings per group: none (passthrough)
 Agreed extra parameters: split_data(time_ordered=False), clean_dataframe(cutoff_hour=17, demand_column="cnt"), evaluate_model(under_weight=2.0, baseline_column=None)
 utils.py helpers: load_csv, save_csv, save_model, load_model
@@ -33,7 +33,35 @@ Owners (team): load_data -> Daniel Rodriguez (@Danielrodgo), branch feature/load
 Owners (team): clean_data -> Sebastian Gollhofer (@segobe), branch feature/clean-data
 Owners (team): validate -> Daniella Jimenez (@danijimenez96), branch feature/validate
 Owners (team): features -> Daniel Rodriguez (@Danielrodgo), branch feature/features
-Owners (team): train -> Ahsan Sheikh (@ahsanshaik-glitch), branch feature/train
+Owners (team): train -> Ahsan Shaik (@ahsanshaik-glitch), branch feature/train
 Owners (team): evaluate -> Sebastiano Cuniberti (@sebastianocuniberti), branch feature/evaluate
 Owners (team): infer -> Daniel Rodriguez (@Danielrodgo), branch feature/infer
 Owners (team): main -> Sebastian Gollhofer (@segobe), branch feature/main
+## Phase 2: final project (CI/CD release)
+Source: course slides "Final project CI/CD guidelines" (pp. 194-225) and the golden repo https://github.com/2026-IE-MLOps-Course/3-mlops-CICD (reference only: read it, build our own version for our case)
+Goal: a published release from main serves live, traceable forecasts on Render; only main and the latest release at the deadline are graded
+Task files: 00 to 11, shared by the admin outside Git (one per task; attach 00_team_standards.md and your file to your AI helper)
+Rehearsal first: every member runs "Golden repo 3 student end-to-end guide" in their own fork and accounts before starting their upgrade (task file 01)
+Decisions (phase 2): gate -> enforced: a failed gate raises before save_model, so no model is saved, registered or deployed (supersedes the phase-1 "never stops" decision once 03_model_and_gate.md is merged)
+Decisions (phase 2): gate threshold -> stays 0.85; the model is improved until validation weighted_mae_ratio <= 0.85 (option A, time-boxed; a threshold change needs a business reason in README and changelog, decided by the admin only)
+Decisions (phase 2): tracking -> Weights & Biases (W&B); only src/tracking.py (writes) and src/registry.py (reads) import wandb; WANDB_MODE=disabled must never break the pipeline or the API
+Decisions (phase 2): /predict contract -> the request carries raw hourly rows in the hour.csv layout (history up to 16:00 on D - 1 plus the 24 rows of D with empty demand); the API runs clean_data and validate in inference mode and returns D's 24 forecasts with ts; scripts/sample_request.json is such a request
+Decisions (phase 2): settings -> config.yaml (same keys as SETTINGS today, plus logging, tracking, api); secrets only in .env (laptop), GitHub Secrets/Variables (Actions) and Render Environment (live API)
+Decisions (phase 2): logging -> one logger per module; src/logger.py configures console and logs/pipeline.log once, called from main.py and api.py only
+Decisions (phase 2): merging -> "Create a merge commit" (no squash), so dev and main stay in step; dev and main protected: pull request required, required checks lint and test-and-build once CI exists
+Decisions (phase 2): coverage -> 95 % branch coverage locally and in CI review; CI floor 90 % (course gate)
+Decisions (phase 2): data -> DVC with a team DagsHub repo; hour.csv and the demo inference file are tracked by .dvc pointers, never committed; dvc repro runs python -m src.main
+Secrets map: WANDB_API_KEY -> .env, GitHub Secret, Render Environment | WANDB_ENTITY -> .env, GitHub Variable, Render Environment | DAGSHUB_TOKEN -> .dvc/config.local, GitHub Secret | DAGSHUB_USER -> .dvc/config.local, GitHub Variable | RENDER_DEPLOY_HOOK_URL -> GitHub Secret | RENDER_SERVICE_URL -> GitHub Variable
+Accounts (admin sets up, members invited): GitHub repo segobe/MBDS_April2026_MLOps_Group3, DagsHub repo and W&B team (to create), Render service and GHCR image (at the first release); everything public by the deadline
+Upgrade order (task file numbers): 02 config and logging -> 09 part A basic CI -> 03 model and gate and 05 DVC (parallel) -> 06 tracking -> 07 API and 08 Docker -> 09 part B full CI -> 10 release and deploy -> 11 README, model card and video; 04 validate hardening any time after 02
+Owners (phase 2): 02 config and logging -> Sebastian Gollhofer, branch feature/config-logging, reviewer Sebastiano Cuniberti
+Owners (phase 2): 03 model and gate -> Daniel Rodriguez, branches feature/model-improvement then feature/model-gate, reviewer Ahsan Shaik
+Owners (phase 2): 04 validate hardening -> Daniella Jimenez, branch feature/validate-types, reviewer Daniel Rodriguez
+Owners (phase 2): 05 DVC and DagsHub -> Sebastiano Cuniberti, branch feature/dvc, reviewer Daniella Jimenez
+Owners (phase 2): 06 tracking and registry -> Ahsan Shaik, branch feature/tracking, reviewer Daniel Rodriguez
+Owners (phase 2): 07 API -> Daniella Jimenez, branch feature/api, reviewer Ahsan Shaik
+Owners (phase 2): 08 Docker and lock file -> Ahsan Shaik, branch feature/docker, reviewer Daniella Jimenez
+Owners (phase 2): 09 CI (basic, then full) -> Sebastiano Cuniberti, branches feature/ci-basic and feature/ci-full, reviewer Sebastian Gollhofer
+Owners (phase 2): 10 release and deploy -> Sebastian Gollhofer, branch feature/release-deploy, reviewer Sebastiano Cuniberti
+Owners (phase 2): 11 README, model card, changelog and video -> whole team, coordinated by Sebastian Gollhofer, branch feature/readme-release, reviewers everyone
+Feedback from assignment 1 (9.2/10), fixed in phase 2: no commits straight on dev or main and no leftover branches (version control 8.5); KPI target and a problem section that matches crew scheduling (business case 8.0, fixed in README); repository structure section describes our repo (documentation 9.0, fixed in README); validate checks the input type and column dtypes (error handling 9.0, 04_validate_hardening.md)
