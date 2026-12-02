@@ -4,6 +4,7 @@ Synthetic data in tmp_path only, never the real data/, models/ or reports/ folde
 """
 import logging
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -33,32 +34,36 @@ def _make_raw_df(days: int) -> pd.DataFrame:
 
 
 def _make_inference_df() -> pd.DataFrame:
-    """Build the agreed inference file: 9 days of history up to 16:00 on D - 1, plus day D with empty demand.
+    """Build the agreed inference file: 29 days of history up to 16:00 on D - 1, plus day D with empty demand.
 
     Inputs: none.
     Outputs: DataFrame in the hour.csv layout; the last 24 rows (2011-03-11) have no demand.
-    Why: mirrors the 18:00 export from TEAM_BRIEF (inference input), including the missing evening hours.
+    Why: mirrors the 18:00 export from TEAM_BRIEF (inference input), including the missing evening hours;
+        29 days is the history the 4-week features need.
     """
-    df = _make_raw_df(70).iloc[60 * 24:].reset_index(drop=True)
-    df.loc[df.index >= 9 * 24, ["casual", "registered", "cnt"]] = np.nan
+    df = _make_raw_df(70).iloc[40 * 24:].reset_index(drop=True)
+    df.loc[df.index >= 29 * 24, ["casual", "registered", "cnt"]] = np.nan
     evening_before = (df["dteday"] == "2011-03-10") & (df["hr"] >= 17)
     return df[~evening_before]
 
 
 def _patch_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, inference_df: pd.DataFrame) -> None:
-    """Point every SETTINGS path at tmp_path, write the input files and make the model tiny.
+    """Point every SETTINGS path at tmp_path, write the input files, make the model tiny and let it pass the gate.
 
     Inputs: monkeypatch, pytest's patcher; tmp_path, the temporary folder; inference_df, the inference file.
     Outputs: none; SETTINGS is restored automatically after the test.
-    Why: main() runs exactly as in production, but fast and without touching the real folders.
+    Why: main() runs exactly as in production, but fast and without touching the real folders; a tiny
+        model on synthetic data says nothing about 0.85, so only the failed-gate test sets a strict threshold.
     """
     files = {
         "raw_data": "raw/hour.csv", "processed_data": "processed/clean.csv", "model": "models/model.joblib",
         "inference_data": "inference/inference_input.csv", "predictions": "reports/predictions.csv",
+        "log_file": "logs/pipeline.log",
     }
     for key, name in files.items():
         monkeypatch.setitem(pipeline.SETTINGS["paths"], key, str(tmp_path / name))
     monkeypatch.setitem(pipeline.SETTINGS["model"], "max_iter", 10)
+    monkeypatch.setitem(pipeline.SETTINGS["quality_gate"], "threshold", 100.0)
     for key, df in [("raw_data", _make_raw_df(60)), ("inference_data", inference_df)]:
         (tmp_path / files[key]).parent.mkdir(parents=True)
         df.to_csv(tmp_path / files[key], index=False)
@@ -131,23 +136,36 @@ def test_unit_resolve_paths_under_project_root(tmp_path: Path) -> None:
     assert resolved["model"] == tmp_path / "model.joblib"
 
 
-@pytest.mark.parametrize("threshold, status", [(100.0, "Quality gate met"), (0.01, "Quality gate NOT met")])
 def test_integration_pipeline_end_to_end(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture, threshold: float, status: str
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """main() writes all three artifacts, the model reloads, 24 forecasts have ts first, the gate status is logged."""
+    """With the gate met, main() writes all three artifacts, the model reloads and 24 forecasts have ts first."""
     from src.utils import load_model
 
     _patch_settings(monkeypatch, tmp_path, _make_inference_df())
-    monkeypatch.setitem(pipeline.SETTINGS["quality_gate"], "threshold", threshold)
     with caplog.at_level(logging.INFO):
         pipeline.main()
     predictions = pd.read_csv(tmp_path / "reports" / "predictions.csv", parse_dates=["ts"])
     assert (tmp_path / "processed" / "clean.csv").exists()
+    assert "Quality gate" in (tmp_path / "logs" / "pipeline.log").read_text()
     assert hasattr(load_model(tmp_path / "models" / "model.joblib"), "predict")
     assert list(predictions.columns) == ["ts", "prediction"] and len(predictions) == 24
     assert (predictions["ts"].dt.strftime("%Y-%m-%d") == "2011-03-11").all()
-    assert status in caplog.text
+    assert "Quality gate met" in caplog.text
+
+
+def test_integration_failed_gate_saves_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A failed gate logs an error and raises RuntimeError before any model or forecast is written."""
+    _patch_settings(monkeypatch, tmp_path, _make_inference_df())
+    monkeypatch.setitem(pipeline.SETTINGS["quality_gate"], "threshold", 0.01)
+    with pytest.raises(RuntimeError, match=r"weighted_mae_ratio.*<= 0\.01.*quality_gate\.threshold"):
+        pipeline.main()
+    errors = [record.getMessage() for record in caplog.records if record.levelno == logging.ERROR]
+    assert any("Quality gate NOT met: weighted_mae_ratio" in message for message in errors)
+    assert not (tmp_path / "models" / "model.joblib").exists()
+    assert not (tmp_path / "reports" / "predictions.csv").exists()
 
 
 def test_integration_missing_feature_column_raises(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -163,3 +181,45 @@ def test_integration_missing_tomorrow_rows_raises(monkeypatch: pytest.MonkeyPatc
     _patch_settings(monkeypatch, tmp_path, _make_raw_df(10))
     with pytest.raises(ValueError, match=r"SETTINGS\['paths'\]\['inference_data'\]"):
         pipeline.main()
+
+
+def test_integration_tracked_run_logs_one_artifact_with_lineage(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fake_wandb: SimpleNamespace
+) -> None:
+    """Gate met with tracking on: lineage in the run config, both metric sets, one artifact, run finished with 0."""
+    _patch_settings(monkeypatch, tmp_path, _make_inference_df())
+    monkeypatch.setenv("WANDB_MODE", "offline")
+    pipeline.main()
+    calls = fake_wandb.calls
+    assert calls["init"][0]["config"]["lineage"]["data_md5"] == "unknown"
+    logged_keys = {key for logged in calls["log"] for key in logged}
+    assert {"validation/weighted_mae_ratio", "test/weighted_mae_ratio"} <= logged_keys
+    [artifact] = calls["artifacts"]
+    assert {"git_commit", "data_md5", "model_class", "sklearn_version", "validation_weighted_mae_ratio",
+            "test_weighted_mae_ratio"} <= set(artifact.metadata)
+    assert artifact.metadata["model_class"] == "HistGradientBoostingRegressor"
+    assert artifact.files == [str(tmp_path / "models" / "model.joblib")] and calls["finish"] == [0]
+
+
+def test_integration_tracked_failed_gate_registers_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fake_wandb: SimpleNamespace
+) -> None:
+    """Gate not met with tracking on: validation metrics logged, no artifact, run finished as failed."""
+    _patch_settings(monkeypatch, tmp_path, _make_inference_df())
+    monkeypatch.setitem(pipeline.SETTINGS["quality_gate"], "threshold", 0.01)
+    monkeypatch.setenv("WANDB_MODE", "offline")
+    with pytest.raises(RuntimeError, match=r"Quality gate NOT met"):
+        pipeline.main()
+    assert "validation/weighted_mae_ratio" in fake_wandb.calls["log"][0]
+    assert fake_wandb.calls["artifacts"] == [] and fake_wandb.calls["finish"] == [1]
+
+
+def test_integration_tracked_pipeline_error_closes_run_as_failed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fake_wandb: SimpleNamespace
+) -> None:
+    """Any pipeline error closes the run as failed and is raised again unchanged."""
+    _patch_settings(monkeypatch, tmp_path, _make_raw_df(10))
+    monkeypatch.setenv("WANDB_MODE", "offline")
+    with pytest.raises(ValueError, match=r"SETTINGS\['paths'\]\['inference_data'\]"):
+        pipeline.main()
+    assert fake_wandb.calls["finish"] == [1]

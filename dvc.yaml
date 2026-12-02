@@ -1,0 +1,18 @@
+# dvc.yaml: the team's run command is `dvc repro` (never also run python -m src.main: this stage already does)
+# DVC reruns the stage when a dependency changes and records every hash in dvc.lock (commit it with the change)
+# Outputs are not cached (cache: false): they are rebuilt by the pipeline, never pushed to the B2 bucket
+stages:
+  pipeline:
+    cmd: python -m src.main
+    deps:
+      - src
+      - config.yaml
+      - data/raw/hour.csv
+      - data/inference/inference_input.csv
+    outs:
+      - data/processed/clean.csv:
+          cache: false
+      - models/model.joblib:
+          cache: false
+      - reports/predictions.csv:
+          cache: false

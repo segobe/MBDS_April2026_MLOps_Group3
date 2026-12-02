@@ -1,0 +1,5 @@
+[core]
+    remote = b2
+['remote "b2"']
+    url = s3://mlops-group-3/dvcstore
+    endpointurl = https://s3.eu-central-003.backblazeb2.com

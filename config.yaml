@@ -1,14 +1,122 @@
-# config.yaml  [Settings: single source of truth]
-# -------------------------------------------------------------------
-# Purpose   Every NON-SECRET setting the pipeline needs, in one place
-# Read by   main.py (stage 3: through src/config.py), later also api.py
-# Why       Change the target, features or split sizes without touching code
-# Never     Secrets (API keys, passwords). Those go in .env
-#
-# Typical sections
-#   paths     where raw data, model, inference data and predictions live
-#   problem   target column, problem type (classification or regression), ID column
-#   split     test size, validation size, random seed
-#
-# Stage 2: the same values live in a SETTINGS dictionary at the top of src/main.py
-# Stage 3: main.py reads this file instead, with the same key names
+# config.yaml: every NON-SECRET setting of the bike demand pipeline, in one place
+# Read by src/config.py (load_config), used by src/main.py and later src/api.py
+# Change behaviour here, never in the code. Secrets (keys, tokens, deploy hooks) never go here:
+# they live in .env (laptop), GitHub Secrets and Variables (Actions) and Render Environment (live API)
+
+paths:
+  raw_data: "data/raw/hour.csv"
+  processed_data: "data/processed/clean.csv"
+  model: "models/model.joblib"
+  inference_data: "data/inference/inference_input.csv" # TEMP demo file built from hour.csv (README, Setup)
+  predictions: "reports/predictions.csv"
+  log_file: "logs/pipeline.log"
+
+logging:
+  level: "INFO" # DEBUG, INFO, WARNING or ERROR
+
+problem:
+  target_column: "cnt"
+  problem_type: "regression"
+  id_column: "ts" # timestamp built in clean_data from dteday + hr
+
+split:
+  # Chronological: validation about Q3 2012, test about Q4 2012 (shuffling would leak the future)
+  test_size: 0.126
+  val_size: 0.126
+  random_state: 42
+  stratify: false
+  time_ordered: true
+
+cleaning:
+  cutoff_hour: 17 # features for day D use demand up to 16:00 on D - 1 (README, Solution)
+  demand_column: "cnt"
+
+features:
+  calendar_columns: ["hr", "weekday", "mnth", "season", "holiday", "workingday"]
+  past_demand_columns:
+    - "lag_48"
+    - "lag_168"
+    - "mean_168_to_cutoff"
+    - "lag_24_before_cutoff"
+    - "last_hour_before_cutoff"
+    - "same_hour_mean_4w" # same hour on D - 7, D - 14, D - 21, D - 28
+    - "mean_24_to_cutoff" # 24 hours ending at 16:00 on D - 1
+    - "trend_7_vs_28" # last 7 days level / last 28 days level, both up to 16:00 on D - 1
+
+model:
+  # HistGradientBoostingRegressor
+  loss: "quantile"
+  quantile: 0.6666666666666666 # 2/3: under-forecasts cost twice as much as over-forecasts
+  # learning_rate, max_iter, max_leaf_nodes, min_samples_leaf selected on validation in notebooks/gate_improvement.ipynb
+  learning_rate: 0.03
+  max_iter: 600 # middle of the 500 to 1000 plateau (ratio 0.80 to 0.81), not the single best value
+  max_leaf_nodes: 7 # small trees: fewer splits tied to the 2011 demand level
+  min_samples_leaf: 20
+  early_stopping: false # the default shuffles a hold-out and leaks the future
+
+evaluation:
+  under_weight: 2.0 # weighted_mae: under-forecasts count twice
+  baseline_column: "lag_168" # same hour last week, the rule the model must beat
+
+validation:
+  required_columns:
+    - "dteday"
+    - "hr"
+    - "weekday"
+    - "mnth"
+    - "season"
+    - "holiday"
+    - "workingday"
+    - "cnt"
+    - "casual"
+    - "registered"
+    - "ts"
+    - "is_imputed"
+    - "lag_48"
+    - "lag_168"
+    - "mean_168_to_cutoff"
+    - "lag_24_before_cutoff"
+    - "last_hour_before_cutoff"
+    - "same_hour_mean_4w"
+    - "mean_24_to_cutoff"
+    - "trend_7_vs_28"
+  id_column: "ts"
+  value_ranges:
+    hr: [0, 23]
+    cnt: [0, null] # null: no upper limit
+  allowed_values:
+    holiday: [0, 1]
+    workingday: [0, 1]
+  integer_columns: ["cnt"]
+  sum_rules:
+    cnt: ["casual", "registered"] # checked in training mode only
+  column_types: # numeric, integer, datetime or string
+    ts: "datetime"
+    hr: "integer"
+    holiday: "integer"
+    workingday: "integer"
+    cnt: "numeric" # not integer: tomorrow's empty demand makes pandas store these three as float
+    casual: "numeric"
+    registered: "numeric"
+
+quality_gate:
+  # The model replaces same hour last week only if it is at least 15 % better (README, Goal and success metrics)
+  metric_key: "weighted_mae_ratio"
+  comparison: "<="
+  threshold: 0.85
+
+wandb:
+  # Task 06: experiment tracking and model registry (src/tracking.py writes, src/registry.py reads)
+  # Key and team only from the environment: WANDB_API_KEY, WANDB_ENTITY, WANDB_MODE (online, offline, disabled)
+  enabled: true # false, WANDB_MODE=disabled or no WANDB_API_KEY: the pipeline runs without tracking
+  project: "bike-demand-forecast"
+  name: null # null: W&B picks a run name
+  group: "nightly-training"
+  tags: ["hgb-quantile", "cutoff-17"]
+  model_artifact_name: "bike_demand_model"
+  model_alias: "prod" # moved by a person in the W&B interface, never by code; WANDB_MODEL_ALIAS overrides it
+
+api:
+  # Task 07: serving (src/api.py); the model source is an environment variable (MODEL_SOURCE), not a setting
+  log_batch_size: 50 # prediction rows sent to W&B together (src/tracking.py: log_prediction_batch)
+  max_request_days: 60 # a request needs 30 days; more than this is refused (missing hours are filled in)

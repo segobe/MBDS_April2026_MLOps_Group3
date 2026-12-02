@@ -1,0 +1,30 @@
+# .dockerignore: an ALLOW-LIST. Everything is excluded from the build context, then only the files the
+# serving image needs are let back in. .env, .git, data/, notebooks/, tests/, logs/, wandb/ never enter it.
+# Adding a file to the image: add a "!" line here AND a COPY line in the Dockerfile.
+*
+
+# Builder stage: the locked environment and the prune helper
+!conda-lock.yml
+!scripts/prune_env.py
+
+# Runtime stage: settings, the model that passed the gate, and only the modules src/api.py imports
+# (features.py is needed because the saved pipeline refers to it; main, train, evaluate, load_data are not)
+!config.yaml
+!models/model.joblib
+!src/__init__.py
+!src/api.py
+!src/config.py
+!src/logger.py
+!src/clean_data.py
+!src/validate.py
+!src/features.py
+!src/infer.py
+!src/utils.py
+!src/registry.py
+!src/tracking.py
+
+# Never, even inside allowed folders
+**/__pycache__
+**/*.pyc
+.env
+.env.*
