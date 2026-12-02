@@ -3,13 +3,17 @@
 Serves README section 1, "Solution": the Operations Manager plans crew hours from a 24-hour
 forecast produced the evening before. Only predict, never fit: the saved Pipeline runs the same
 steps as training, so the forecast is the one that passed the gate. Predictions are clipped at 0
-(same rule as evaluate) and keep the input index; main selects tomorrow's rows and adds ts back.
+(same rule as evaluate) and keep the input index. forecast_from_raw is the whole path from raw hourly
+rows to the forecast, shared by src/main.py (nightly batch) and src/api.py (/predict).
 """
 import logging
 
 import numpy as np
 import pandas as pd
 from sklearn.pipeline import Pipeline
+
+from src.clean_data import clean_dataframe
+from src.validate import validate_dataframe
 
 logger = logging.getLogger(__name__)
 
@@ -55,3 +59,29 @@ def run_inference(model: Pipeline, X_infer: pd.DataFrame, include_proba: bool = 
         "Predicted %d rows, min %.1f, max %.1f", len(result), result["prediction"].min(), result["prediction"].max()
     )
     return result
+
+
+def forecast_from_raw(model: Pipeline, df_raw: pd.DataFrame, settings: dict) -> pd.DataFrame:
+    """Turn raw hourly rows into the forecast of every hour with empty demand.
+
+    Inputs: model, the fitted Pipeline; df_raw, rows in the hour.csv layout: history up to the cutoff on D - 1
+        plus the 24 hours of D with empty demand; settings, the config.yaml settings
+        (cleaning, validation and problem sections).
+    Outputs: DataFrame with ts and prediction, sorted by ts.
+    Raises: ValueError from clean_dataframe or validate_dataframe, or if no row has empty demand.
+    Why: the nightly batch and the API must give the same forecast for the same rows.
+    """
+    problem, demand = settings["problem"], settings["cleaning"]["demand_column"]
+    clean = clean_dataframe(df_raw, target_column=None, **settings["cleaning"])
+    validate_dataframe(clean, **settings["validation"])
+    # Tomorrow = rows with missing demand. Not is_imputed: clean_data inserts the hours after the
+    # cutoff on D - 1 with demand 0, and those must not be forecast.
+    tomorrow = clean[clean[demand].isna()]
+    if tomorrow.empty:
+        raise ValueError(
+            f"The input has no rows with missing '{demand}' to forecast. Leave the demand of the forecast day "
+            "empty. Check the request or the file at SETTINGS['paths']['inference_data']."
+        )
+    predictions = run_inference(model, tomorrow.drop(columns=[problem["target_column"], problem["id_column"]]))
+    predictions.insert(0, "ts", tomorrow[problem["id_column"]])
+    return predictions
