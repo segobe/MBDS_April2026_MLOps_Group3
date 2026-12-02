@@ -133,7 +133,7 @@ Limitation: training data covers 2011 to 2012, so recent operational data is nee
    ```
    **TEMP: demo only.** These rows may have appeared in training, so the forecast is a demonstration of the pipeline, never out-of-sample evidence.
 
-6. Optional, only needed once tracking is added: copy `.env.example` to `.env` and fill in your own keys. `.env` stays on your laptop (`.gitignore`); without it the pipeline still runs.
+6. Optional, for experiment tracking: copy `.env.example` to `.env` and fill in your own W&B key and the team entity (see [Experiment tracking and model registry](#experiment-tracking-and-model-registry)). `.env` stays on your laptop (`.gitignore`); without it the pipeline still runs, untracked.
 
 Data, models, reports, logs and `.env` are never committed (`.gitignore`).
 
@@ -157,18 +157,55 @@ One command trains, checks the quality gate and forecasts tomorrow. It writes:
 | `models/model.joblib` | The fitted pipeline (feature recipe + model), reused for the forecast |
 | `reports/predictions.csv` | Tomorrow's forecast: `ts` (hour) and `prediction` (rentals), 24 rows |
 
-Every run also writes its log to `logs/pipeline.log` (console and file, same lines); the log states whether the quality gate is met. If it is not, the run stops with an error before saving: no new model and no new forecast are written (files from an earlier run stay as they were). Always start the pipeline with `python -m`, not the VS Code Run button. Every setting (paths, cutoff, split, model, gate, log level) lives in `config.yaml`; change values there only, never in the code.
+Every run also writes its log to `logs/pipeline.log` (console and file, same lines); the log states whether the quality gate is met. If it is not, the run stops with an error before saving: no new model and no new forecast are written (files from an earlier run stay as they were). After a met gate the test split is scored once and logged as a report (never used for choices). With a W&B key set, the same run is also recorded in W&B (next section). Always start the pipeline with `python -m`, not the VS Code Run button. Every setting (paths, cutoff, split, model, gate, log level) lives in `config.yaml`; change values there only, never in the code.
 
 ### Configuration and secrets
 | Place | Holds | In Git? |
 | --- | --- | --- |
 | `config.yaml` | Every non-secret setting: paths, target, split, cutoff, features, model, metric, gate, log level | Yes |
-| `.env` (from `.env.example`) | Your own keys on your laptop, for example the W&B key once tracking exists | No |
+| `.env` (from `.env.example`) | Your own keys on your laptop: `WANDB_API_KEY`, `WANDB_ENTITY`, `WANDB_MODE`, `MODEL_SOURCE`, `WANDB_MODEL_ALIAS` | No |
 | `.dvc/config.local` | Your DagsHub login, once data versioning exists | No |
 | GitHub Secrets and Variables | Keys and names for CI and the release workflow | No |
 | Render Environment | Keys the live API needs (prediction logs) | No |
 
 Same key name, separate copies: your laptop, GitHub and Render cannot read each other's settings. `src/config.py` reads `config.yaml` and, if present, `.env`; a value already set in the environment (CI, Render) is never overwritten. `src/logger.py` sets up logging once for the whole run.
+
+### Experiment tracking and model registry
+Weights & Biases (W&B) records every training run and keeps the models that passed the gate as versions of one artifact. `src/main.py` owns the run; only `src/tracking.py` (writes) and `src/registry.py` (reads) import `wandb`.
+
+**Switch it on or off.** In `.env`: `WANDB_API_KEY` (your key from wandb.ai/authorize), `WANDB_ENTITY` (the team) and `WANDB_MODE`:
+
+| `WANDB_MODE` | What happens |
+| --- | --- |
+| `online` (or empty) with a key | The run is sent to the project `bike-demand-forecast` (`config.yaml`: `wandb`) |
+| `offline` | The run is stored locally in `wandb/` (ignored by Git); upload later with `wandb sync wandb/offline-run-*` |
+| `disabled`, or no key | No tracking at all; the pipeline, the tests and the API behave exactly as without W&B |
+
+`wandb.enabled: false` in `config.yaml` also switches it off. The tests always run with `WANDB_MODE=disabled` and a fake `wandb`, so they never need a key or the network.
+
+**What a run records** (evidence first, gate second, artifact last):
+
+| Step | Recorded in W&B |
+| --- | --- |
+| Start | The whole `config.yaml` as the run config, plus `lineage`: `git_commit` (`git rev-parse HEAD`) and `data_md5` (from `data/raw/hour.csv.dvc`); both `unknown` if not available |
+| Validation | `validation/weighted_mae`, `validation/baseline_weighted_mae`, `validation/weighted_mae_ratio` and the other `evaluate_model` metrics, logged **before** the gate, so a failed run still shows why |
+| Gate not met | The run is finished as **failed** (exit code 1); no model is saved and nothing is registered |
+| Gate met | `models/model.joblib` is saved, the test split is scored once (`test/...` metrics, a report, never used for choices) and the model is logged as a new version (`v0`, `v1`, ...) of the artifact `bike_demand_model` |
+| Any other error | The run is finished as failed and the error is raised unchanged |
+
+Metadata on each model version (the lineage fields): `git_commit`, `data_md5`, `model_class`, `sklearn_version`, every `validation_...` and `test_...` metric.
+
+**Compare runs.** W&B project `bike-demand-forecast` > **Runs** (table view) > add the columns `validation/weighted_mae_ratio` and `lineage.git_commit`, sort by `validation/weighted_mae_ratio` (lower is better; the gate is 0.85). Failed runs are marked as failed. Choose on validation only, never on `test/...`.
+
+**Move `prod` (a person does it, code never does):**
+1. W&B project > **Artifacts** > `model` > `bike_demand_model`.
+2. Pick the version whose run has the best `validation/weighted_mae_ratio` (the version page links to its run).
+3. On the version page, **Aliases** > add `prod`. W&B moves the alias off the previous version, so exactly one version carries `prod`.
+4. Roll back: give `prod` back to the previous version the same way. The API reads the alias, not a version number.
+
+**Read `prod`.** `src/registry.py`: `download_prod_model(cfg, destination)` resolves `prod` (or `WANDB_MODEL_ALIAS`) to a version such as `v7`, downloads `model.joblib` and returns the version; `load_prod_model(cfg)` also loads it (the API with `MODEL_SOURCE=wandb`, task 07). Without a key, or if no version carries the alias, it stops with an error naming the project, the artifact and the alias.
+
+**Trace a live prediction.** Prediction batches (`api.log_batch_size` rows, `log_prediction_batch`) are sent as `inference` runs in the same project. From a model version: its run > **Overview** > config `lineage.git_commit` (the code on GitHub) and `lineage.data_md5` (compare with `md5` in `data/raw/hour.csv.dvc`).
 
 ### Team workflow
 1. Read `TEAM_BRIEF.md` (owners, branch names and shared decisions) and your task file (shared by the admin)
@@ -245,8 +282,10 @@ Current state after assignment 1. Phase 2 files (marked *planned*) are added by 
 │   ├── features.py      # unfitted feature recipe (calendar + past demand)          Daniel Rodriguez
 │   ├── train.py         # fits the pipeline (quantile loss 2/3)                     Ahsan Shaik
 │   ├── evaluate.py      # weighted_mae and ratio to same hour last week             Sebastiano Cuniberti
-│   └── infer.py         # predictions for tomorrow, clipped at 0                    Daniel Rodriguez
+│   ├── infer.py         # predictions for tomorrow, clipped at 0                    Daniel Rodriguez
+│   ├── tracking.py      # W&B runs, lineage, metrics, model artifact (writes)       Ahsan Shaik
+│   └── registry.py      # resolves the prod alias, downloads the model (reads)      Ahsan Shaik
 └── tests/               # one test file per module, unit and integration tests
 ```
 
-Planned in phase 2: `src/tracking.py`, `src/registry.py`, `src/api.py`, `Dockerfile`, `.dockerignore`, `conda-lock.yml`, `dvc.yaml`, `dvc.lock`, `scripts/` (sample request, smoke test, prod model download). Each owner adds their files to this tree in their pull request.
+Planned in phase 2: `src/api.py`, `Dockerfile`, `.dockerignore`, `conda-lock.yml`, `dvc.yaml`, `dvc.lock`, `scripts/` (sample request, smoke test, prod model download). Each owner adds their files to this tree in their pull request.
