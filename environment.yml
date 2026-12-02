@@ -17,8 +17,9 @@ dependencies:
   - fastapi
   - uvicorn
   - pydantic>=2
-# data versioning: dvc.yaml, .dvc pointers on DagsHub
+# data versioning: dvc.yaml, .dvc pointers in Git, data on Backblaze B2 (S3-compatible)
   - dvc=3.67.1
+  - dvc-s3=3.3.0      # lets DVC talk to the B2 bucket (remote b2 in .dvc/config)
 # development tools: check the code, not needed to run it
   - pytest
   - pytest-cov
