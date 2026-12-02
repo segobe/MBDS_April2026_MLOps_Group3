@@ -355,6 +355,43 @@ python -m venv /tmp/ds && /tmp/ds/bin/pip install detect-secrets==1.5.0
 ```
 The `results` must be empty. A real key found: remove it, rotate the key, tell the admin. Never paste a key into a notebook either: the notebooks are skipped by the scan, so reviewers check them by eye.
 
+### Continuous deployment and releases
+A person makes two decisions; GitHub Actions does the rest the same way every time.
+
+| Step | Who | What happens |
+| --- | --- | --- |
+| 1. Choose the model | A person, in W&B | Move the alias `prod` to the gated model version that should ship (compare runs on validation first) |
+| 2. Publish a release | A person, on GitHub | Releases > Draft a new release > tag `vX.Y.Z` (new), target `main` > Publish release |
+| 3. `guard` | `release-guard.yml` | Stops unless the tag is `vX.Y.Z` and its commit is on `main` |
+| 4. `ci` | `ci.yml`, called again | The full CI on the tag: lint, `dvc pull`, `dvc repro` with the gate, tests, image build |
+| 5. `publish-image` | `deploy.yml` | `python -m scripts.fetch_prod_model` downloads the version aliased `prod`; one image is built with that model, `GIT_COMMIT` and `MODEL_VERSION`; `scripts/smoke_test.py` checks the container; the image is pushed to `ghcr.io/segobe/mbds_april2026_mlops_group3` as `X.Y.Z`, `X.Y`, `latest` and `sha-<commit>` |
+| 6. `deploy` | `deploy.yml` | Render's deploy hook runs that exact image; `scripts/smoke_test.py` checks the live URL until it serves the release commit |
+
+The model CI trains only proves the code still passes the gate; it is never shipped. Only **Publish release** deploys: saving a draft, creating a tag or moving `prod` changes nothing live.
+
+**Roll back.** Actions > "CD - Deploy to Render" > Run workflow > tag of the earlier release (for example `v1.0.0`). The guard checks the tag, `ci` and `publish-image` are skipped, and Render redeploys the existing image `ghcr.io/segobe/mbds_april2026_mlops_group3:1.0.0`: code and model go back together, nothing is rebuilt. Then move `prod` back to that model version in W&B, so the next release does not ship the rolled-back model, and add a line to [Releases](#7-releases) with the tag, date and reason.
+
+**Smoke test by hand.** Against any running API (local, Docker or Render):
+```bash
+python scripts/smoke_test.py --url http://localhost:8000
+python scripts/smoke_test.py --url https://<service>.onrender.com --expect-commit <sha> --expect-model-version v3
+```
+It checks `/health`, posts `scripts/sample_request.json` to `/predict` (24 non-negative forecasts expected) and sends one body with an unknown field (422 expected); it prints `SMOKE TEST PASSED` or `SMOKE TEST FAILED` with the reason and exits 1 on failure.
+
+**One-time setup (admin).**
+
+| Where | Name | Kind | Value |
+| --- | --- | --- | --- |
+| GitHub > Settings > Secrets and variables > Actions | `WANDB_API_KEY` | Secret | W&B key that can read the team's registry |
+| same | `B2_KEY_ID`, `B2_APPLICATION_KEY` | Secrets | read-only B2 key (CI `dvc pull`) |
+| same | `RENDER_DEPLOY_HOOK_URL` | Secret | Render > service > Settings > Deploy Hook |
+| same | `WANDB_ENTITY` | Variable | `segobe-ie-university` |
+| same | `RENDER_SERVICE_URL` | Variable | the service's base address, `https://<service>.onrender.com`, no trailing path |
+| GitHub > Packages > the image > Package settings | visibility | setting | **Public**, so Render can pull it without a password |
+| Render > the service > Environment | `WANDB_API_KEY`, `WANDB_ENTITY` | env vars | only for prediction logs; the model is inside the image |
+
+The first release is a planned stop: Render can only run an image that exists, so `deploy` fails at "Check the deploy settings" the first time. Then: Render > New > Web Service > Existing Image > `ghcr.io/segobe/mbds_april2026_mlops_group3:<version>`, health check path `/health`, Auto-Deploy off; copy its Deploy Hook into `RENDER_DEPLOY_HOOK_URL` and its address into `RENDER_SERVICE_URL`; re-run the failed job. Every later release deploys without manual steps.
+
 ### Team workflow
 1. Read `TEAM_BRIEF.md` (owners, branch names and shared decisions) and your task file (shared by the admin)
 2. Switch to `dev`, run `>Git: Pull`, then `>Git: Create Branch From...`, pick `dev`, and use your branch from the brief
@@ -404,7 +441,9 @@ Every file in the repository and who owns it (`TEAM_BRIEF.md`, Owners). Generate
 ├── .github/
 │   ├── pull_request_template.md         # checklist shown on every pull request                              Sebastian Gollhofer
 │   └── workflows/
-│       └── ci.yml                       # every PR: lint, secret scan; locked env, dvc pull, dvc repro + gate, tests, Docker build   Sebastiano Cuniberti
+│       ├── ci.yml                       # every PR: lint, secret scan; locked env, dvc pull, dvc repro + gate, tests, Docker build   Sebastiano Cuniberti
+│       ├── deploy.yml                   # published release: guard, ci, image with the prod model + smoke test, Render deploy; rollback by tag   Sebastian Gollhofer
+│       └── release-guard.yml            # a release tag must be vX.Y.Z and on main                            Sebastian Gollhofer
 ├── config.yaml                          # every non-secret setting: paths, split, cutoff, features, model, gate, W&B, API   Sebastian Gollhofer
 ├── .env.example                         # names of the secrets and switches, never values (copy to .env)      Ahsan Shaik
 ├── environment.yml                      # dependencies, Python 3.12 pinned                                     Sebastian Gollhofer
@@ -443,7 +482,9 @@ Every file in the repository and who owns it (`TEAM_BRIEF.md`, Owners). Generate
 ├── scripts/
 │   ├── make_demo_inference.py           # builds the TEMP demo inference file (--date, --history-days)        Sebastiano Cuniberti
 │   ├── sample_request.json              # demo request for /predict, used by the grader (TEMP: demo only)     Daniella Jimenez
-│   └── prune_env.py                     # Docker build: lists the packages serving does not need              Ahsan Shaik
+│   ├── prune_env.py                     # Docker build: lists the packages serving does not need              Ahsan Shaik
+│   ├── fetch_prod_model.py              # release: downloads the W&B version aliased prod (python -m scripts.fetch_prod_model)   Sebastian Gollhofer
+│   └── smoke_test.py                    # checks a running API: /health, /predict (24 forecasts), 422 for an unknown field   Sebastian Gollhofer
 └── tests/                               # one test file per module (unit and integration), conftest.py with the fake W&B; each module's owner owns its tests
 ```
 
@@ -469,7 +510,7 @@ One entry per release tag. Each entry names the model version it ships.
 
 ## 7. Releases
 
-Every release is published from `main`; a release deploys its image to Render. A rollback redeploys an earlier image by its tag (section 2, CI/CD, added with the release workflow).
+Every release is published from `main`; a release deploys its image to Render. A rollback redeploys an earlier image by its tag ([Continuous deployment and releases](#continuous-deployment-and-releases)). One line per release and per rollback.
 
 | Tag | Date | Model version (`prod`) | Note |
 | --- | --- | --- | --- |

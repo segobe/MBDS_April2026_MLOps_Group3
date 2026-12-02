@@ -13,6 +13,12 @@ on:
   push:
     branches: [main]
   workflow_call:
+    # deploy.yml calls this workflow on the release tag and passes the read-only B2 key for dvc pull
+    secrets:
+      B2_KEY_ID:
+        required: true
+      B2_APPLICATION_KEY:
+        required: true
 
 permissions:
   contents: read
