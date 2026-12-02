@@ -174,7 +174,7 @@ def _add_trend_features(df: pd.DataFrame, demand_column: str, cutoff_hour: int) 
         (mean_168_to_cutoff divided by the 672-hour mean to the same hour).
     Why: demand rises from 2011 to summer 2012 and trees cannot forecast above levels they have seen;
         these features tell the model how far the recent level is above the past month, lowering the
-        validation ratio from 0.927 to about 0.79 (notebooks/gate_improvement.ipynb).
+        validation ratio, together with smaller trees, from 0.927 to 0.804 (notebooks/gate_improvement.ipynb).
     """
     demand = df[demand_column]
     window_end = _last_hour_before_cutoff(df["ts"], cutoff_hour)

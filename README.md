@@ -95,7 +95,7 @@ Limitation: training data covers 2011 to 2012, so recent operational data is nee
 
 ### Open gaps
 - **Margin to the gate:** the model is 20 % better than same hour last week on validation (ratio 0.804, gate 0.85, section 3). It still under-forecasts a rising demand level (43 % of validation hours under-forecast, against the 1/3 the 2/3 quantile aims for), so a stronger trend than in 2012 could push the ratio back over the gate. Next step: watch the ratio on every retraining (W&B tracking, task 06).
-- **Gate reported, not enforced:** `main` logs whether the gate is met but always saves the model and writes the forecast; the fallback (same hour last week, then the weekday by hour average) and the input freshness check are not built yet.
+- **Fallback not built yet:** a failed gate stops the run before the model is saved, but the fallback forecast (same hour last week, then the weekday by hour average) and the input freshness check do not exist yet.
 - Idle crew hour and overtime baselines are measured in the first four pilot weeks (client rosters and payroll records); the 10 % idle-hour target is an assumption to agree with the client.
 - The 2x under-forecast weight and the 15% threshold are assumptions to validate with the client (the sensitivity check at 1.5 and 3 shows the decision does not depend on the weight).
 - Batch times (18:00 run, 18:30 ready) are assumptions to validate with the client's planning routine; the nightly schedule itself is not set up.
@@ -157,7 +157,7 @@ One command trains, checks the quality gate and forecasts tomorrow. It writes:
 | `models/model.joblib` | The fitted pipeline (feature recipe + model), reused for the forecast |
 | `reports/predictions.csv` | Tomorrow's forecast: `ts` (hour) and `prediction` (rentals), 24 rows |
 
-Every run also writes its log to `logs/pipeline.log` (console and file, same lines); the log states whether the quality gate is met. Always start the pipeline with `python -m`, not the VS Code Run button. Every setting (paths, cutoff, split, model, gate, log level) lives in `config.yaml`; change values there only, never in the code.
+Every run also writes its log to `logs/pipeline.log` (console and file, same lines); the log states whether the quality gate is met. If it is not, the run stops with an error before saving: no new model and no new forecast are written (files from an earlier run stay as they were). Always start the pipeline with `python -m`, not the VS Code Run button. Every setting (paths, cutoff, split, model, gate, log level) lives in `config.yaml`; change values there only, never in the code.
 
 ### Configuration and secrets
 | Place | Holds | In Git? |
@@ -181,7 +181,7 @@ Same key name, separate copies: your laptop, GitHub and Render cannot read each 
 | Evidence | Value | Source |
 | --- | --- | --- |
 | Validation `weighted_mae`, model and same hour last week | 67.92 vs 84.45 rentals per hour (July to September 2012) | `main` log |
-| `weighted_mae_ratio` and gate status (threshold 0.85) | 0.804: **met** | `main` log |
+| `weighted_mae_ratio` and gate status (threshold 0.85) | 0.804: **met** (enforced: a failed gate saves no model) | `main` log |
 | Sensitivity at `under_weight` 1.5 and 3 | 0.823 and 0.781: the decision does not change | `notebooks/gate_improvement.ipynb` |
 | Test split, scored once after the choice | ratio 0.713 (75.7 vs 106.2 rentals per hour, October to December 2012) | `notebooks/gate_improvement.ipynb` |
 | Training time and time to forecast one day | 2.4 s training; the whole run, including the 24-hour forecast, about 7 s | `main` log |
@@ -197,7 +197,7 @@ How the ratio got below the gate, all chosen on the validation split:
 
 Neither change works alone: the new features with the old trees give 0.933, the small trees without the new features 0.99 to 1.04. `max_iter` 600 sits in the middle of a plateau (0.80 to 0.81 from 500 to 1000 iterations), so the result does not depend on one lucky setting. 2-week versions of the features stay at 0.85 to 0.88, so the 4-week history is needed. The test split was scored only once, in the notebook, for the configuration already chosen, and was never used for choices.
 
-**Value, cost and complexity.** The model now passes the gate: it beats same hour last week by 20 % on validation and by 29 % on the test period, scored once. The safety net makes that number trustworthy: every run validates the data, inserts and flags missing hours, enforces the 17:00 cutoff (a leakage test proves no feature, including the three new ones, reads later data), and reports the gate on hours the model never saw. The cost is small: a full run takes about 7 seconds, far inside the 18:00 to 18:30 window, so the EUR 20 to 100 per month infrastructure estimate is generous. The complexity is the real price: eleven modules, 128 tests and the team rules to maintain, against one notebook. It pays off once the gate is enforced (a failed gate saves no model) and the release path is built, so a weaker model can never reach the roster.
+**Value, cost and complexity.** The model now passes the gate: it beats same hour last week by 20 % on validation and by 29 % on the test period, scored once. The safety net makes that number trustworthy: every run validates the data, inserts and flags missing hours, enforces the 17:00 cutoff (a leakage test proves no feature, including the three new ones, reads later data), and reports the gate on hours the model never saw. The cost is small: a full run takes about 7 seconds, far inside the 18:00 to 18:30 window, so the EUR 20 to 100 per month infrastructure estimate is generous. The complexity is the real price: eleven modules, 128 tests and the team rules to maintain, against one notebook. The gate is enforced (a failed gate saves no model); the complexity pays off fully once the release path is built on top of it.
 
 ### README agrees with the settings
 | Item | README | Setting (`config.yaml`) | Agrees |
