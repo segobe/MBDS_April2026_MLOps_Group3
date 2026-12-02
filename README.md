@@ -253,9 +253,40 @@ With less history the service still answers, like the pipeline, but the forecast
 
 Rows with a correct layout but unusable data (a duplicate hour, no hour with empty demand, more than `api.max_request_days` days) are a 422 with the pipeline's own message.
 
-**Which model is served.** `MODEL_SOURCE` in `.env` or the environment: `local` (default) loads `models/model.joblib` and reports version `local`; `wandb` downloads the version aliased `prod` and reports it, for example `v7`. The model is loaded once at start-up, so restart the service after moving `prod`. `GIT_COMMIT` (set by the Docker image) appears in `/health`.
+**Which model is served.** `MODEL_SOURCE` in `.env` or the environment: `local` (default) loads `models/model.joblib` and reports version `local` (in the Docker image: the `MODEL_VERSION` it was built with); `wandb` downloads the version aliased `prod` and reports it, for example `v7`. The model is loaded once at start-up, so restart the service after moving `prod`. `GIT_COMMIT` (set by the Docker image) appears in `/health`.
 
 **Logging and monitoring.** Every request is one log line with method, path, status, latency and correlation ID. Send your own ID in the `x-correlation-id` header, or the service makes one; it comes back in the same header. After the response is sent, the predictions (`ts`, `prediction`, `model_version`, `correlation_id`) go to W&B in batches of at least `api.log_batch_size` rows. With tracking off nothing is sent and the service works the same.
+
+### Docker
+The serving image runs the same API in a container, the way Render runs it. It holds only what `/health` and `/predict` need.
+
+**Build and run** (repo root, Docker Desktop running, a model at `models/model.joblib` from `python -m src.main`):
+```bash
+docker build --platform linux/amd64 -t bike-api --build-arg GIT_COMMIT=$(git rev-parse HEAD) --build-arg MODEL_VERSION=v0 .
+docker run --rm --platform linux/amd64 -p 8000:8000 -e WANDB_MODE=disabled bike-api
+```
+Then, from a second terminal: `curl http://localhost:8000/health` and the `/predict` call from [Serving with FastAPI](#serving-with-fastapi) with `localhost` (or http://localhost:8000/docs). `MODEL_VERSION` is the W&B version of the model you bake in (`bike_demand_model:prod`); `/health` shows it together with `GIT_COMMIT`. Keys are never built into the image: pass them at run time, for example `--env-file .env` on your laptop or the Render Environment live.
+
+**Platform note.** Render and GitHub Actions run x86-64 (`linux/amd64`). On a Mac with an Apple chip, always build and run with `--platform linux/amd64`: Docker emulates it, so the build is slower, but the image is the one that will be deployed.
+
+**What the image contains and why:**
+
+| Part | Why |
+| --- | --- |
+| Builder stage `mambaorg/micromamba` | Installs the exact versions from `conda-lock.yml` (the same lock CI uses), so the image and CI never drift |
+| `scripts/prune_env.py` in the builder | Keeps only the serving packages (python, pandas, numpy, scikit-learn, joblib, pyyaml, python-dotenv, wandb, fastapi, uvicorn, pydantic) and their dependencies; pytest, flake8, dvc, matplotlib, Jupyter and conda-lock are removed, plus caches, headers and docs |
+| Runtime stage `debian:trixie-slim` | Only the pruned environment is copied over; no compilers, no package manager |
+| `config.yaml`, 10 modules of `src/`, `models/model.joblib` | What `src/api.py` imports, plus `features.py` (the saved pipeline refers to it). Not `main.py`, `train.py`, `evaluate.py`, `load_data.py`, tests, notebooks or data |
+| User `app` (not root) | Owns `/app`, where the API writes `logs/`, `wandb/` and (with `MODEL_SOURCE=wandb`) `models/` |
+| `HEALTHCHECK` on `/health`, `CMD uvicorn ... --port ${PORT:-8000}` | Docker and Render see whether a model is loaded; Render sets `PORT` |
+
+`.dockerignore` is an allow-list: `*` excludes everything, then only the files above are let back in, so `.env`, `.git`, `data/`, `notebooks/`, `tests/` and `logs/` never reach the build. To add a file to the image, add a `!` line there and a `COPY` line in the `Dockerfile`.
+
+**Locked environment.** `conda-lock.yml` pins every package for Linux (CI and Docker); on your laptop keep using `environment.yml`. Whenever `environment.yml` changes, regenerate the lock in the same pull request, then check it:
+```bash
+conda-lock -f environment.yml -p linux-64
+conda-lock -f environment.yml -p linux-64 --check-input-hash   # says the lock is up to date
+```
 
 ### Team workflow
 1. Read `TEAM_BRIEF.md` (owners, branch names and shared decisions) and your task file (shared by the admin)
@@ -310,6 +341,9 @@ Current state after assignment 1. Phase 2 files (marked *planned*) are added by 
 ├── .env.example                        # names of secrets only, never values (copy to .env)
 ├── logs/pipeline.log                   # written by every run (ignored by Git)
 ├── environment.yml                     # dependencies, Python 3.12 pinned
+├── conda-lock.yml                      # exact linux-64 versions for CI and Docker (conda-lock -f environment.yml -p linux-64)
+├── Dockerfile                          # serving image: locked env pruned to serving packages, non-root, /health check
+├── .dockerignore                       # allow-list: only the files the image needs enter the build
 ├── .flake8 / pytest.ini                # quality tool settings (120 characters, tests in tests/)
 ├── data/                               # never committed; planned: .dvc pointers to DagsHub
 │   ├── raw/hour.csv                    # UCI Bike Sharing, downloaded by hand (section 2)
@@ -337,8 +371,9 @@ Current state after assignment 1. Phase 2 files (marked *planned*) are added by 
 │   ├── registry.py      # resolves the prod alias, downloads the model (reads)      Ahsan Shaik
 │   └── api.py           # FastAPI service: /health, /predict, /docs                 Daniella Jimenez
 ├── scripts/
-│   └── sample_request.json             # demo request for /predict (TEMP: demo only)
+│   ├── sample_request.json             # demo request for /predict (TEMP: demo only)
+│   └── prune_env.py                    # Docker build: lists the packages serving does not need   Ahsan Shaik
 └── tests/               # one test file per module, unit and integration tests
 ```
 
-Planned in phase 2: `Dockerfile`, `.dockerignore`, `conda-lock.yml`, `dvc.yaml`, `dvc.lock`, `scripts/` (smoke test, prod model download). Each owner adds their files to this tree in their pull request.
+Planned in phase 2: `dvc.yaml`, `dvc.lock`, `scripts/` (smoke test, prod model download). Each owner adds their files to this tree in their pull request.
