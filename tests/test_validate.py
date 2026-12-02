@@ -2,11 +2,16 @@
 
 Every test uses tiny synthetic DataFrames, never the real data/ folder.
 """
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
 
 from src import validate
+from src.config import load_config
+
+REPO_CONFIG = Path(__file__).resolve().parents[1] / "config.yaml"
 
 _RULES = {
     "required_columns": [
@@ -19,6 +24,10 @@ _RULES = {
     "allowed_values": {"holiday": [0, 1], "workingday": [0, 1]},
     "integer_columns": ["cnt"],
     "sum_rules": {"cnt": ["casual", "registered"]},
+    "column_types": {
+        "ts": "datetime", "hr": "integer", "holiday": "integer", "workingday": "integer",
+        "cnt": "numeric", "casual": "numeric", "registered": "numeric",
+    },
 }
 
 # case: (column, row, new value) applied to the valid frame
@@ -130,6 +139,8 @@ def test_unit_sum_rule_skipped_in_inference_mode() -> None:
         ("cnt_below", {}, r"'cnt'.*outside \[0, None\], e\.g\. -1"),
         ("holiday_not_allowed", {}, r"'holiday'.*\[0, 1\], e\.g\. 2"),
         ("cnt_not_integer", {}, r"'cnt'.*integer.*e\.g\. 2\.5"),
+        ("unknown_type_column", {"column_types": {"temp": "numeric"}}, r"column_types.*'temp'"),
+        ("unknown_kind", {"column_types": {"hr": "int"}}, r"'int'.*'hr'.*config\.yaml: validation\.column_types"),
         ("sum_mismatch", {"target_column": "cnt"}, r"'cnt'.*casual.*registered.*e\.g\. row 0: 17"),
     ],
 )
@@ -137,6 +148,54 @@ def test_unit_broken_rule_raises_clear_message(case: str, overrides: dict, match
     """Each broken rule raises ValueError naming the column and an example value."""
     with pytest.raises(ValueError, match=match):
         _validate(_broken_frame(case), **overrides)
+
+
+@pytest.mark.parametrize(
+    ("not_a_frame", "type_name"),
+    [([1, 2], "list"), ({"hr": [0]}, "dict"), (None, "NoneType"), (pd.Series([1, 2]), "Series")],
+)
+def test_unit_not_a_dataframe_raises_type_error(not_a_frame: object, type_name: str) -> None:
+    """Anything but a DataFrame raises TypeError naming the type received."""
+    with pytest.raises(TypeError, match=f"expects a pandas DataFrame, got {type_name}$"):
+        validate.validate_dataframe(not_a_frame, required_columns=["hr"])
+
+
+@pytest.mark.parametrize(
+    ("column", "kind", "values", "dtype"),
+    [
+        ("cnt", "numeric", ["16", "40", "32", "13", "1"], None),
+        ("hr", "integer", [0.0, 1.0, 2.0, 3.0, 4.0], "float64"),
+        ("ts", "datetime", ["2012-01-08 00:00"] * 5, None),
+        ("dteday", "string", [20120108] * 5, "int64"),
+        ("dteday", "string", ["2012-01-08", 1, 2, 3, 4], "object"),
+    ],
+)
+def test_unit_wrong_column_type_raises(column: str, kind: str, values: list, dtype: str | None) -> None:
+    """A column of the wrong kind raises ValueError naming the column, the kind, the dtype and the config key."""
+    df = _make_valid_df()
+    df[column] = pd.Series(values)
+    actual = dtype or str(df[column].dtype)  # the text dtype is object or str, depending on the pandas version
+
+    match = rf"'{column}' must be {kind}, got dtype {actual}\..*config\.yaml: validation\.column_types"
+    with pytest.raises(ValueError, match=match):
+        _validate(df, column_types={column: kind})
+
+
+def test_unit_type_checked_before_values() -> None:
+    """Text in cnt stops with the type message, not with a pandas error from the range rule."""
+    df = _make_valid_df()
+    df["cnt"] = ["16", "40", "32", "13", "1"]
+
+    with pytest.raises(ValueError, match="'cnt' must be numeric"):
+        _validate(df, target_column="cnt")
+
+
+def test_unit_string_type_ignores_missing_values() -> None:
+    """A text column with a missing value is still text, as every other rule ignores missing values."""
+    df = _make_valid_df()
+    df.loc[0, "dteday"] = None
+
+    assert _validate(df, column_types={"dteday": "string"}) is True
 
 
 @pytest.mark.parametrize(
@@ -191,6 +250,11 @@ def _make_raw_hourly_df(days: int) -> pd.DataFrame:
             "cnt": registered + 2,
         }
     )
+
+
+def test_unit_config_column_types_match_team_rules() -> None:
+    """The committed config.yaml holds the column types these tests use, so the integration tests prove them."""
+    assert load_config(REPO_CONFIG)["validation"]["column_types"] == _RULES["column_types"]
 
 
 def test_integration_clean_output_passes() -> None:

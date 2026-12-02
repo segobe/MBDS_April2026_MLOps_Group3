@@ -219,6 +219,10 @@ def test_integration_inference_output_passes_validate() -> None:
         "allowed_values": {"holiday": [0, 1], "workingday": [0, 1]},
         "integer_columns": ["cnt"],
         "sum_rules": {"cnt": ["casual", "registered"]},
+        "column_types": {
+            "ts": "datetime", "hr": "integer", "holiday": "integer", "workingday": "integer",
+            "cnt": "numeric", "casual": "numeric", "registered": "numeric",
+        },
     }
     df = _make_hourly_df(11)
     df.loc[df.index >= 240, ["casual", "registered", "cnt"]] = np.nan
