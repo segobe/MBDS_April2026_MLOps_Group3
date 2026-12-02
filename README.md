@@ -1,5 +1,7 @@
 # Hourly Bike Rental Demand Forecasting
 
+[![CI](https://github.com/segobe/MBDS_April2026_MLOps_Group3/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/segobe/MBDS_April2026_MLOps_Group3/actions/workflows/ci.yml)
+
 > Capital Bikeshare should fund this MLOps forecasting system because gated releases, drift monitoring and automatic fallback keep tomorrow's crew plans reliable, unlike one-off notebooks.
 
 ## Quick start
@@ -305,6 +307,29 @@ conda-lock -f environment.yml -p linux-64
 conda-lock -f environment.yml -p linux-64 --check-input-hash   # says the lock is up to date
 ```
 
+### Continuous integration
+`.github/workflows/ci.yml` runs on every pull request into `dev` or `main`, on every push to `main`, and when the release workflow calls it. It uses no secrets. A newer push to the same pull request cancels the older run.
+
+| Job | What it checks | Fails when |
+| --- | --- | --- |
+| `lint` | `flake8 --max-complexity 10 src tests` and the grader's `flake8 --isolated --max-line-length=120 --extend-ignore=E203 src tests` | Any flake8 message |
+| `lint` | `detect-secrets` (1.5.0) rescans every tracked file against `.secrets.baseline` | Any finding not audited as a false positive |
+| `test-and-build` | Builds `bike-demand` from `environment.yml`, then `pytest --cov=src --cov-branch --cov-fail-under=90` with `WANDB_MODE=disabled` | A failed test, or branch coverage below 90 % (course floor; the team target stays 95 %) |
+
+**Branch rules.** `dev` and `main` are protected (Settings > Branches, set by the admin): a pull request is required, `lint` and `test-and-build` must be green, and one approval is needed. A red or missing check blocks the merge; never weaken a check to get green (no lower coverage floor, no `--exit-zero`, no `continue-on-error`). A red CI on `dev` is the team's top priority: whoever merged last fixes it.
+
+**Read a failed run.** On the pull request, **Details** next to the red check opens the run; the red step shows the command and its output. Run the same command locally (section 2, Test) to reproduce it before pushing a fix.
+
+**Secret scan baseline.** `.secrets.baseline` lists the findings audited by hand as false positives: the PNG plot images embedded in the notebooks. Generated checksum files (`conda-lock.yml`, `dvc.lock`, `data/*.dvc`) are excluded from the scan. If the scan flags a new line:
+- A real key: remove it, rotate the key, tell the admin. Never add it to the baseline.
+- A false positive (for example a new notebook plot): refresh the baseline in a throwaway environment and label it, so your `bike-demand` environment stays as `environment.yml` defines it:
+  ```bash
+  python -m venv /tmp/ds && /tmp/ds/bin/pip install detect-secrets==1.5.0
+  /tmp/ds/bin/detect-secrets scan --baseline .secrets.baseline
+  /tmp/ds/bin/detect-secrets audit .secrets.baseline   # answer "n" (not a secret) for each false positive
+  ```
+  Commit the updated `.secrets.baseline`; the reviewer checks every new entry.
+
 ### Team workflow
 1. Read `TEAM_BRIEF.md` (owners, branch names and shared decisions) and your task file (shared by the admin)
 2. Switch to `dev`, run `>Git: Pull`, then `>Git: Create Branch From...`, pick `dev`, and use your branch from the brief
@@ -353,7 +378,9 @@ Current state after assignment 1. Phase 2 files (marked *planned*) are added by 
 .
 ├── .github/
 │   ├── pull_request_template.md
-│   └── workflows/                      # planned: ci.yml, deploy.yml, release-guard.yml
+│   └── workflows/
+│       └── ci.yml                      # lint, secret scan, tests with branch coverage on every PR   Sebastiano Cuniberti
+├── .secrets.baseline                   # detect-secrets: findings audited as false positives (notebook images)
 ├── config.yaml                         # all non-secret settings, read by src/config.py
 ├── .env.example                        # names of secrets only, never values (copy to .env)
 ├── logs/pipeline.log                   # written by every run (ignored by Git)
@@ -400,4 +427,4 @@ Current state after assignment 1. Phase 2 files (marked *planned*) are added by 
 └── tests/               # one test file per module, unit and integration tests
 ```
 
-Planned in phase 2: more `scripts/` (smoke test, prod model download). Each owner adds their files to this tree in their pull request.
+Planned in phase 2: `.github/workflows/deploy.yml` and `release-guard.yml` (task 10), more `scripts/` (smoke test, prod model download). Each owner adds their files to this tree in their pull request.
