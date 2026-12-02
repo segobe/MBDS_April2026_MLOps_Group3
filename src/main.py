@@ -182,27 +182,32 @@ def _features_and_target(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.Series]:
     return df.drop(columns=[problem["target_column"], problem["id_column"]]), df[problem["target_column"]]
 
 
-def _report_gate(metrics: dict[str, float]) -> None:
-    """Log whether the validation metrics meet the quality gate; never stops the run.
+def _enforce_gate(metrics: dict[str, float]) -> None:
+    """Stop the run when the validation metrics do not meet the quality gate.
 
     Inputs: metrics, evaluate_model output on the validation split.
-    Outputs: none.
-    Why: the logged gate status is the evidence the README cites; tuning happens in a notebook, not here.
+    Outputs: none; logs the gate result.
+    Raises: RuntimeError naming the metric, its value, the threshold and the setting when the gate is not met.
+    Why: called before save_model, so a model that fails the gate is never saved, released or used to forecast.
     """
     gate = SETTINGS["quality_gate"]
     met = _gate_met(metrics, gate)
     args = (gate["metric_key"], metrics[gate["metric_key"]], gate["comparison"], gate["threshold"])
-    if met:
-        logger.info("Quality gate met: %s = %.3f (%s %.2f)", *args)
-    else:
-        logger.warning("Quality gate NOT met: %s = %.3f (needs %s %.2f)", *args)
+    if not met:
+        logger.error("Quality gate NOT met: %s = %.3f (needs %s %.2f)", *args)
+        raise RuntimeError(
+            "Quality gate NOT met: {} = {:.3f} (needs {} {:.2f}). No model was saved. "
+            "Improve the model, do not relax config.yaml: quality_gate.threshold.".format(*args)
+        )
+    logger.info("Quality gate met: %s = %.3f (%s %.2f)", *args)
 
 
 def _run_training(paths: dict[str, Path]) -> None:
-    """Steps 3 to 8: load, clean, validate, split, train, save and check the gate on validation.
+    """Steps 3 to 8: load, clean, validate, split, train, enforce the gate on validation, save the model.
 
     Inputs: paths, the resolved SETTINGS['paths'].
-    Outputs: none; writes the processed data and the model.
+    Outputs: none; writes the processed data and, only if the gate is met, the model.
+    Raises: RuntimeError from _enforce_gate when the gate is not met.
     Why: every training run starts from the untouched raw file and is scored on unseen hours.
     """
     problem, target = SETTINGS["problem"], SETTINGS["problem"]["target_column"]
@@ -217,8 +222,8 @@ def _run_training(paths: dict[str, Path]) -> None:
         X_train, y_train, get_feature_preprocessor(**SETTINGS["features"]), problem["problem_type"],
         SETTINGS["model"], SETTINGS["split"]["random_state"],
     )
+    _enforce_gate(evaluate_model(model, X_val, y_val, problem["problem_type"], **SETTINGS["evaluation"]))
     save_model(model, paths["model"])
-    _report_gate(evaluate_model(model, X_val, y_val, problem["problem_type"], **SETTINGS["evaluation"]))
 
 
 def _run_inference(paths: dict[str, Path]) -> None:
@@ -246,10 +251,11 @@ def _run_inference(paths: dict[str, Path]) -> None:
 
 
 def main() -> None:
-    """Run the whole pipeline from config.yaml: train, check the gate, forecast tomorrow.
+    """Run the whole pipeline from config.yaml: train, enforce the gate, forecast tomorrow.
 
     Inputs: none; every value comes from SETTINGS (config.yaml), secrets from the environment or .env.
     Outputs: none; writes the processed data, the model, the predictions and logs/pipeline.log.
+    Raises: RuntimeError when the quality gate is not met; no model or forecast is written then.
     Why: one command that teammates, CI and the nightly batch all run the same way.
     """
     # 1. Resolve every path against PROJECT_ROOT
@@ -257,7 +263,7 @@ def main() -> None:
     # 2. The only logging setup of the pipeline: console and log file; then local secrets, if any
     setup_logging(paths["log_file"], SETTINGS["logging"]["level"])
     load_env(PROJECT_ROOT / ".env")
-    # 3 to 8. Load, clean, validate, save, split, train, save the model, check the gate
+    # 3 to 8. Load, clean, validate, save, split, train, enforce the gate, save the model
     _run_training(paths)
     # 9. Inference for tomorrow
     _run_inference(paths)
