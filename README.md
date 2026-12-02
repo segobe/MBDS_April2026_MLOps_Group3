@@ -316,17 +316,25 @@ conda-lock -f environment.yml -p linux-64 --check-input-hash   # says the lock i
 ```
 
 ### Continuous integration
-`.github/workflows/ci.yml` runs on every pull request into `dev` or `main`, on every push to `main`, and when the release workflow calls it. It uses no secrets. A newer push to the same pull request cancels the older run.
+`.github/workflows/ci.yml` runs on every pull request into `dev` or `main`, on every push to `main`, and when the release workflow calls it. A newer push to the same pull request cancels the older run. Its only secret is the **read-only** B2 key (GitHub Secrets `B2_KEY_ID` and `B2_APPLICATION_KEY`, set by the admin); W&B is always off (`WANDB_MODE=disabled`), so CI never uploads anything.
 
-| Job | What it checks | Fails when |
+| Job, step | What it checks | Fails when |
 | --- | --- | --- |
-| `lint` | `flake8 --max-complexity 10 src tests` and the grader's `flake8 --isolated --max-line-length=120 --extend-ignore=E203 src tests` | Any flake8 message |
-| `lint` | `detect-secrets` (1.5.0) rescans every tracked file against `.secrets.baseline` | Any finding not audited as a false positive |
-| `test-and-build` | Builds `bike-demand` from `environment.yml`, then `pytest --cov=src --cov-branch --cov-fail-under=90` with `WANDB_MODE=disabled` | A failed test, or branch coverage below 90 % (course floor; the team target stays 95 %) |
+| `lint`: flake8 | `flake8 --max-complexity 10 src tests` and the grader's `flake8 --isolated --max-line-length=120 --extend-ignore=E203 src tests` | Any flake8 message |
+| `lint`: secrets | `detect-secrets` (1.5.0) rescans every tracked file against `.secrets.baseline` | Any finding not audited as a false positive |
+| `test-and-build` 1 | Installs the exact linux-64 versions from `conda-lock.yml` (the same lock as the Docker image), packages cached between runs | The lock cannot be installed |
+| `test-and-build` 2 | `dvc pull` downloads the data version named by the `.dvc` pointers from the B2 bucket; then `dvc status` checks that `dvc.lock` records this commit's code, `config.yaml` and data | Missing key or data; **stale `dvc.lock`** (run `dvc repro` locally and commit `dvc.lock`) |
+| `test-and-build` 3 | `dvc repro`: the full pipeline with the enforced quality gate | The gate is not met (no model is saved) or any pipeline error |
+| `test-and-build` 4 | The gate line from `logs/pipeline.log` goes to the run's **Summary** page | Never (written also after a failure) |
+| `test-and-build` 5 | `pytest --cov=src --cov-branch --cov-fail-under=90` | A failed test, or branch coverage below 90 % (course floor; the team target stays 95 %) |
+| `test-and-build` 6 | Uploads `logs/pipeline.log`, `dvc.lock` and `coverage.xml` as the artifact `ci-<commit SHA>` (kept 30 days) | Never (uploaded also after a failure) |
+| `test-and-build` 7 | `docker build` of the serving image with `GIT_COMMIT` and a dummy `MODEL_VERSION`, using the model from step 3 | The image does not build |
+
+The `dvc.lock` check compares inputs only (code, settings, data). Outputs are rebuilt by step 3; their bytes may differ between your laptop and Linux, so CI does not compare them.
 
 **Branch rules.** `dev` and `main` are protected (Settings > Branches, set by the admin): a pull request is required, `lint` and `test-and-build` must be green, and one approval is needed. A red or missing check blocks the merge; never weaken a check to get green (no lower coverage floor, no `--exit-zero`, no `continue-on-error`). A red CI on `dev` is the team's top priority: whoever merged last fixes it.
 
-**Read a failed run.** On the pull request, **Details** next to the red check opens the run; the red step shows the command and its output. Run the same command locally (section 2, Test) to reproduce it before pushing a fix.
+**Read a failed run.** On the pull request, **Details** next to the red check opens the run; the red step shows the command and its output, the **Summary** page shows the gate result, and the artifact `ci-<commit SHA>` at the bottom of the Summary page holds `logs/pipeline.log`, `dvc.lock` and the coverage report. Run the same command locally (section 2, Test and Run) to reproduce it before pushing a fix.
 
 **Secret scan baseline.** `.secrets.baseline` lists the findings audited by hand as false positives: the PNG plot images embedded in the notebooks. Generated checksum files (`conda-lock.yml`, `dvc.lock`, `data/*.dvc`) are excluded from the scan. If the scan flags a new line:
 - A real key: remove it, rotate the key, tell the admin. Never add it to the baseline.
@@ -387,7 +395,7 @@ Current state after assignment 1. Phase 2 files (marked *planned*) are added by 
 ├── .github/
 │   ├── pull_request_template.md
 │   └── workflows/
-│       └── ci.yml                      # lint, secret scan, tests with branch coverage on every PR   Sebastiano Cuniberti
+│       └── ci.yml                      # lint, secret scan; locked env, dvc pull, dvc repro + gate, tests, Docker build   Sebastiano Cuniberti
 ├── .secrets.baseline                   # detect-secrets: findings audited as false positives (notebook images)
 ├── config.yaml                         # all non-secret settings, read by src/config.py
 ├── .env.example                        # names of secrets only, never values (copy to .env)
