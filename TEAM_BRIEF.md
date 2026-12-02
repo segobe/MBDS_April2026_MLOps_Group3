@@ -25,7 +25,7 @@ Decisions: split -> chronological, SETTINGS passes time_ordered=True (shuffling 
 Decisions: missing hours -> inserted in clean_data with cnt, casual and registered 0 and is_imputed 1 (notebook section 2; README Data)
 Decisions: lags -> fixed rules relative to 17:00 the day before the target date, in clean_data; training mode drops rows without 4 weeks of history (the 4-week features, task 03)
 Decisions: inference input -> 29 days of history up to 17:00 today plus tomorrow's 24 calendar rows (clean_data warns when rows to forecast lack history); main passes only tomorrow's rows (missing demand) to run_inference; demo file data/inference/inference_input.csv built from hour.csv (TEMP: demo only, README Setup)
-Decisions: gate -> evaluate_model computes weighted_mae for the model and for lag_168 on the validation split and returns their ratio; main logs the gate as met or NOT met and never stops, tunes or relaxes it
+Decisions: gate -> evaluate_model computes weighted_mae for the model and for lag_168 on the validation split and returns their ratio; main enforces the gate before save_model: not met -> error log and RuntimeError, no model and no predictions written; it never tunes or relaxes the gate
 Decisions: negative forecasts -> run_inference and evaluate_model clip predictions at 0 (notebook cells 17 and 20)
 Decisions: split boundaries -> approximately Q3/Q4 2012, about a day off after dropping history rows (accepted; README baseline 104.72 is on exact Q4)
 Owners (team): utils -> Daniel Rodriguez (@Danielrodgo), branch feature/utils
@@ -42,7 +42,7 @@ Source: course slides "Final project CI/CD guidelines" (pp. 194-225) and the gol
 Goal: a published release from main serves live, traceable forecasts on Render; only main and the latest release at the deadline are graded
 Task files: 00 to 11, shared by the admin outside Git (one per task; attach 00_team_standards.md and your file to your AI helper)
 Rehearsal first: every member runs "Golden repo 3 student end-to-end guide" in their own fork and accounts before starting their upgrade (task file 01)
-Decisions (phase 2): gate -> enforced: a failed gate raises before save_model, so no model is saved, registered or deployed (supersedes the phase-1 "never stops" decision once 03_model_and_gate.md is merged)
+Decisions (phase 2): gate -> enforced (done in task 03): a failed gate raises before save_model, so no model is saved, registered or deployed (replaces the phase-1 "never stops" decision)
 Decisions (phase 2): gate threshold -> stays 0.85; the model is improved until validation weighted_mae_ratio <= 0.85 (option A, time-boxed; a threshold change needs a business reason in README and changelog, decided by the admin only)
 Decisions (phase 2): tracking -> Weights & Biases (W&B); only src/tracking.py (writes) and src/registry.py (reads) import wandb; WANDB_MODE=disabled must never break the pipeline or the API
 Decisions (phase 2): /predict contract -> the request carries raw hourly rows in the hour.csv layout (29 days of history up to 16:00 on D - 1 plus the 24 rows of D with empty demand); the API runs clean_data and validate in inference mode and returns D's 24 forecasts with ts; scripts/sample_request.json is such a request
