@@ -116,7 +116,7 @@ wandb:
   model_artifact_name: "bike_demand_model"
   model_alias: "prod" # moved by a person in the W&B interface, never by code; WANDB_MODEL_ALIAS overrides it
 
-# Filled by later upgrades (TEAM_BRIEF.md, Phase 2)
 api:
-  # Task 07 (serving) adds its settings here
+  # Task 07: serving (src/api.py); the model source is an environment variable (MODEL_SOURCE), not a setting
   log_batch_size: 50 # prediction rows sent to W&B together (src/tracking.py: log_prediction_batch)
+  max_request_days: 60 # a request needs 30 days; more than this is refused (missing hours are filled in)

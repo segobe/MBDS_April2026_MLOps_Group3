@@ -207,6 +207,56 @@ Metadata on each model version (the lineage fields): `git_commit`, `data_md5`, `
 
 **Trace a live prediction.** Prediction batches (`api.log_batch_size` rows, `log_prediction_batch`) are sent as `inference` runs in the same project. From a model version: its run > **Overview** > config `lineage.git_commit` (the code on GitHub) and `lineage.data_md5` (compare with `md5` in `data/raw/hour.csv.dvc`).
 
+### Serving with FastAPI
+`src/api.py` gives the same forecast as the nightly batch, on request. It checks the request, then calls the function the pipeline also uses (`forecast_from_raw` in `src/infer.py`: clean, validate, keep the hours with empty demand, predict). It never changes the model.
+
+**Run it locally** (repo root, `bike-demand` active, after `python -m src.main` has saved a model):
+```bash
+uvicorn src.api:app --reload
+```
+Open http://127.0.0.1:8000/docs to try it in the browser, or post the sample from a second terminal (in PowerShell write `curl.exe`):
+```bash
+curl -X POST http://127.0.0.1:8000/predict -H "Content-Type: application/json" -d "@scripts/sample_request.json"
+```
+
+| Address | Answer |
+| --- | --- |
+| `GET /health` | 200 with `status`, `model_version` and `git_commit`; 503 if no model is loaded (the log says why) |
+| `POST /predict` | 200 with one forecast per hour with empty demand; 422 for bad input; 503 if no model is loaded |
+| `GET /docs` | FastAPI's built-in page, the only user interface |
+
+**Request.** Raw hourly rows in the `hour.csv` layout: 29 days of history up to 16:00 on D - 1, plus the 24 hours of day D with `casual`, `registered` and `cnt` set to `null`. Every field must be present. Three rows of `scripts/sample_request.json` (first hour of history, last known hour, last hour to forecast):
+```json
+{"records": [
+{"instant": 16399, "dteday": "2012-11-21", "season": 4, "yr": 1, "mnth": 11, "hr": 0, "holiday": 0, "weekday": 3, "workingday": 1, "weathersit": 1, "temp": 0.34, "atemp": 0.3636, "hum": 0.81, "windspeed": 0.0, "casual": 1, "registered": 25, "cnt": 26},
+{"instant": 17086, "dteday": "2012-12-19", "season": 4, "yr": 1, "mnth": 12, "hr": 16, "holiday": 0, "weekday": 3, "workingday": 1, "weathersit": 1, "temp": 0.42, "atemp": 0.4242, "hum": 0.5, "windspeed": 0.3582, "casual": 37, "registered": 297, "cnt": 334},
+{"instant": 17117, "dteday": "2012-12-20", "season": 4, "yr": 1, "mnth": 12, "hr": 23, "holiday": 0, "weekday": 4, "workingday": 1, "weathersit": 3, "temp": 0.4, "atemp": 0.4091, "hum": 0.82, "windspeed": 0.2985, "casual": null, "registered": null, "cnt": null}
+]}
+```
+**The sample is demo only: its rows may have appeared in training.** It holds the same 712 rows as the demo inference file (section 2, Setup), so its forecast shows that the service works, not how accurate it is.
+
+With less history the service still answers, like the pipeline, but the forecast is worse and the log has a warning.
+
+**Response** (24 forecasts in time order, shortened):
+```json
+{"forecasts": [{"ts": "2012-12-20T00:00:00", "prediction": 35.69}, {"ts": "2012-12-20T01:00:00", "prediction": 17.95}], "model_version": "local", "n_forecasts": 24}
+```
+
+**Bad input is always a 422 that says what is wrong:**
+
+| Case | Example | `detail` |
+| --- | --- | --- |
+| Unknown field | `"humidity": 0.5` | `Extra inputs are not permitted`, with the row and field |
+| Missing field | no `hr` | `Field required` |
+| Wrong type | `"hr": "ten"` (also `"10"`: numbers are never read from text) | `Input should be a valid integer` |
+| Out of range | `"hr": 24` | `Input should be less than or equal to 23` |
+
+Rows with a correct layout but unusable data (a duplicate hour, no hour with empty demand, more than `api.max_request_days` days) are a 422 with the pipeline's own message.
+
+**Which model is served.** `MODEL_SOURCE` in `.env` or the environment: `local` (default) loads `models/model.joblib` and reports version `local`; `wandb` downloads the version aliased `prod` and reports it, for example `v7`. The model is loaded once at start-up, so restart the service after moving `prod`. `GIT_COMMIT` (set by the Docker image) appears in `/health`.
+
+**Logging and monitoring.** Every request is one log line with method, path, status, latency and correlation ID. Send your own ID in the `x-correlation-id` header, or the service makes one; it comes back in the same header. After the response is sent, the predictions (`ts`, `prediction`, `model_version`, `correlation_id`) go to W&B in batches of at least `api.log_batch_size` rows. With tracking off nothing is sent and the service works the same.
+
 ### Team workflow
 1. Read `TEAM_BRIEF.md` (owners, branch names and shared decisions) and your task file (shared by the admin)
 2. Switch to `dev`, run `>Git: Pull`, then `>Git: Create Branch From...`, pick `dev`, and use your branch from the brief
@@ -222,7 +272,7 @@ Metadata on each model version (the lineage fields): `git_commit`, `data_md5`, `
 | Sensitivity at `under_weight` 1.5 and 3 | 0.823 and 0.781: the decision does not change | `notebooks/gate_improvement.ipynb` |
 | Test split, scored once after the choice | ratio 0.713 (75.7 vs 106.2 rentals per hour, October to December 2012) | `notebooks/gate_improvement.ipynb` |
 | Training time and time to forecast one day | 2.4 s training; the whole run, including the 24-hour forecast, about 7 s | `main` log |
-| Size of the system: modules, tests, branch coverage | 11 modules, 142 tests, 99 % | pytest output |
+| Size of the system: modules, tests, branch coverage | 14 modules, 219 tests, 99 % | pytest output |
 
 How the ratio got below the gate, all chosen on the validation split:
 
@@ -234,7 +284,7 @@ How the ratio got below the gate, all chosen on the validation split:
 
 Neither change works alone: the new features with the old trees give 0.933, the small trees without the new features 0.99 to 1.04. `max_iter` 600 sits in the middle of a plateau (0.80 to 0.81 from 500 to 1000 iterations), so the result does not depend on one lucky setting. 2-week versions of the features stay at 0.85 to 0.88, so the 4-week history is needed. The test split was scored only once, in the notebook, for the configuration already chosen, and was never used for choices.
 
-**Value, cost and complexity.** The model now passes the gate: it beats same hour last week by 20 % on validation and by 29 % on the test period, scored once. The safety net makes that number trustworthy: every run validates the data, inserts and flags missing hours, enforces the 17:00 cutoff (a leakage test proves no feature, including the three new ones, reads later data), and reports the gate on hours the model never saw. The cost is small: a full run takes about 7 seconds, far inside the 18:00 to 18:30 window, so the EUR 20 to 100 per month infrastructure estimate is generous. The complexity is the real price: eleven modules, 142 tests and the team rules to maintain, against one notebook. The gate is enforced (a failed gate saves no model); the complexity pays off fully once the release path is built on top of it.
+**Value, cost and complexity.** The model now passes the gate: it beats same hour last week by 20 % on validation and by 29 % on the test period, scored once. The safety net makes that number trustworthy: every run validates the data, inserts and flags missing hours, enforces the 17:00 cutoff (a leakage test proves no feature, including the three new ones, reads later data), and reports the gate on hours the model never saw. The cost is small: a full run takes about 7 seconds, far inside the 18:00 to 18:30 window, so the EUR 20 to 100 per month infrastructure estimate is generous. The complexity is the real price: fourteen modules, 219 tests and the team rules to maintain, against one notebook. The gate is enforced (a failed gate saves no model); the complexity pays off fully once the release path is built on top of it.
 
 ### README agrees with the settings
 | Item | README | Setting (`config.yaml`) | Agrees |
@@ -284,8 +334,11 @@ Current state after assignment 1. Phase 2 files (marked *planned*) are added by 
 │   ├── evaluate.py      # weighted_mae and ratio to same hour last week             Sebastiano Cuniberti
 │   ├── infer.py         # predictions for tomorrow, clipped at 0                    Daniel Rodriguez
 │   ├── tracking.py      # W&B runs, lineage, metrics, model artifact (writes)       Ahsan Shaik
-│   └── registry.py      # resolves the prod alias, downloads the model (reads)      Ahsan Shaik
+│   ├── registry.py      # resolves the prod alias, downloads the model (reads)      Ahsan Shaik
+│   └── api.py           # FastAPI service: /health, /predict, /docs                 Daniella Jimenez
+├── scripts/
+│   └── sample_request.json             # demo request for /predict (TEMP: demo only)
 └── tests/               # one test file per module, unit and integration tests
 ```
 
-Planned in phase 2: `src/api.py`, `Dockerfile`, `.dockerignore`, `conda-lock.yml`, `dvc.yaml`, `dvc.lock`, `scripts/` (sample request, smoke test, prod model download). Each owner adds their files to this tree in their pull request.
+Planned in phase 2: `Dockerfile`, `.dockerignore`, `conda-lock.yml`, `dvc.yaml`, `dvc.lock`, `scripts/` (smoke test, prod model download). Each owner adds their files to this tree in their pull request.

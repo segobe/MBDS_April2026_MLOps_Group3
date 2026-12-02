@@ -2,7 +2,7 @@
 
 Serves README "1. Business case": Solution (nightly batch, a forecast for every hour of tomorrow)
 and Goal and success metrics (quality gate: weighted_mae_ratio <= 0.85 on the validation split).
-Orchestrates only: the logic here is the split, the gate check and the selection of tomorrow's rows;
+Orchestrates only: the logic here is the split and the gate check;
 every setting comes from config.yaml (loaded into SETTINGS below), secrets from the environment or .env.
 Owns the W&B run (src/tracking.py): evidence first, gate second, artifact last.
 """
@@ -17,7 +17,7 @@ from src.clean_data import clean_dataframe
 from src.config import load_config, load_env
 from src.evaluate import evaluate_model
 from src.features import get_feature_preprocessor
-from src.infer import run_inference
+from src.infer import forecast_from_raw
 from src.load_data import load_raw_data
 from src.logger import setup_logging
 from src.tracking import collect_lineage, finish_run, log_metrics, log_model_artifact, start_run
@@ -254,26 +254,14 @@ def _run_training(paths: dict[str, Path], run: object | None, lineage: dict[str,
 
 
 def _run_inference(paths: dict[str, Path]) -> None:
-    """Step 11: clean and validate the inference file, forecast tomorrow's rows and save them.
+    """Step 11: forecast tomorrow's rows of the inference file with the saved model and save them.
 
     Inputs: paths, the resolved SETTINGS['paths'].
     Outputs: none; writes the predictions with ts first.
-    Raises: ValueError if the inference file has no rows with missing demand.
+    Raises: ValueError from forecast_from_raw, e.g. if the inference file has no rows with missing demand.
     Why: the 18:00 batch turns history up to the cutoff into tomorrow's hourly forecast.
     """
-    demand = SETTINGS["cleaning"]["demand_column"]
-    clean = clean_dataframe(load_csv(paths["inference_data"]), target_column=None, **SETTINGS["cleaning"])
-    validate_dataframe(clean, **SETTINGS["validation"])
-    # Tomorrow = rows with missing demand. Not is_imputed: clean_data inserts the hours after the
-    # cutoff on D - 1 with demand 0, and those must not be forecast.
-    tomorrow = clean[clean[demand].isna()]
-    if tomorrow.empty:
-        raise ValueError(
-            f"The inference file has no rows with missing '{demand}' to forecast. "
-            "Check SETTINGS['paths']['inference_data']."
-        )
-    predictions = run_inference(load_model(paths["model"]), _features_and_target(tomorrow)[0])
-    predictions.insert(0, "ts", tomorrow[SETTINGS["problem"]["id_column"]])
+    predictions = forecast_from_raw(load_model(paths["model"]), load_csv(paths["inference_data"]), SETTINGS)
     save_csv(predictions, paths["predictions"])
 
 

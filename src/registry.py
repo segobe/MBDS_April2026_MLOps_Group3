@@ -2,7 +2,7 @@
 
 Serves README "Experiment tracking and model registry": the live API serves the version a person promoted
 after comparing runs on validation, never simply the newest one. Only this module and src/tracking.py
-import wandb. Used by the API (task 07) with MODEL_SOURCE=wandb and by the prod model download script.
+import wandb. Used by the API (load_serving_model, chosen by MODEL_SOURCE) and by the prod model download script.
 """
 import logging
 import os
@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_ALIAS = "prod"
+LOCAL_VERSION = "local"
 
 
 def _artifact_reference(cfg: dict) -> tuple[str, str]:
@@ -78,3 +79,20 @@ def load_prod_model(cfg: dict) -> tuple[object, str]:
     destination = PROJECT_ROOT / cfg["paths"]["model"]
     version = download_prod_model(cfg, destination)
     return load_model(destination), version
+
+
+def load_serving_model(cfg: dict) -> tuple[object, str]:
+    """Load the model the API serves from the place MODEL_SOURCE names.
+
+    Inputs: cfg, the settings (paths section, and wandb for MODEL_SOURCE=wandb); MODEL_SOURCE from the
+        environment: local (also when unset or empty) or wandb.
+    Outputs: (the fitted pipeline, its version: "local" for the file at paths.model, else such as "v7").
+    Raises: ValueError for another MODEL_SOURCE; FileNotFoundError or RuntimeError when the model is not there.
+    Why: a laptop serves the model it just trained, the live service the version a person promoted.
+    """
+    source = os.environ.get("MODEL_SOURCE") or "local"
+    if source == "wandb":
+        return load_prod_model(cfg)
+    if source != "local":
+        raise ValueError(f"Unknown MODEL_SOURCE '{source}'. Check .env or the environment: use local or wandb.")
+    return load_model(PROJECT_ROOT / cfg["paths"]["model"]), LOCAL_VERSION
