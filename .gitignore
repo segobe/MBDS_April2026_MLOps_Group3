@@ -29,15 +29,15 @@ htmlcov/
 !.vscode/settings.json
 
 # Data: never in Git by default (it may hold personal or confidential information)
-data/**
-!data/
-!data/raw/
-!data/processed/
-!data/inference/
-!data/**/.gitkeep
-!data/**/README.md
+# Every data file (name with an extension) is ignored; the folders themselves are not.
+# Never write data/** or data/*/* here: DVC checks folders as "data/raw/", those patterns match that form,
+# and DVC then skips the folder, so dvc push and dvc pull silently miss the .dvc pointers inside it
+data/*.*
+data/*/*.*
+!data/*/.gitkeep
+!data/*/README.md
 # DVC pointers (.dvc files) are tracked; the CSVs they point to stay on DagsHub
-!data/**/*.dvc
+!data/*/*.dvc
 
 # Generated outputs (recreated by: dvc repro, which runs python -m src.main)
 models/**
