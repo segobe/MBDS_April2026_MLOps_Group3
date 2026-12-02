@@ -106,17 +106,17 @@ def _load_model_or_none() -> tuple[object | None, str | None]:
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     """Set up logging, local secrets and the model once, before the first request.
 
-    Inputs: app, the FastAPI application; its state receives model and model_version.
+    Inputs: application, the FastAPI application; its state receives model and model_version.
     Outputs: none; yields while the API is running.
     Why: loading the model per request would be slow and could change the version between two requests.
     """
     setup_logging(PROJECT_ROOT / SETTINGS["paths"]["log_file"], SETTINGS["logging"]["level"])
     load_env(PROJECT_ROOT / ".env")
-    app.state.model, app.state.model_version = _load_model_or_none()
-    logger.info("API started with model version %s", app.state.model_version)
+    application.state.model, application.state.model_version = _load_model_or_none()
+    logger.info("API started with model version %s", application.state.model_version)
     yield
 
 
@@ -124,10 +124,10 @@ app = FastAPI(title="Hourly bike rental demand forecast", lifespan=lifespan)
 
 
 @app.exception_handler(RequestValidationError)
-async def report_invalid_request(request: Request, error: RequestValidationError) -> JSONResponse:
+async def report_invalid_request(_request: Request, error: RequestValidationError) -> JSONResponse:
     """Answer 422 with the type, place and message of every schema error.
 
-    Inputs: request, the rejected request; error, what Pydantic found.
+    Inputs: _request, the rejected request (required by FastAPI, not used); error, what Pydantic found.
     Outputs: a 422 response in FastAPI's usual layout, without the rejected values.
     Why: FastAPI's own handler repeats the rejected value, and a NaN cannot be written as JSON: bad input
         would end as a 500.
