@@ -1,8 +1,9 @@
-# .dvc/config.local.example: your DagsHub login for `dvc pull` and `dvc push` (placeholders only, never real values)
-# Copy to .dvc/config.local (ignored by Git through .dvc/.gitignore) and replace each <...>, brackets included:
-#   cp .dvc/config.local.example .dvc/config.local
-# Or let DVC write the file (README, Setup step 4)
-['remote "dagshub"']
-    auth = basic
-    user = <your_dagshub_username>
-    password = <your_dagshub_token>
+# .dvc/config.local.example: the structure of your Backblaze B2 key for DVC (placeholders only, never real values)
+# Do not copy this file by hand: let DVC write .dvc/config.local (ignored by Git through .dvc/.gitignore)
+# with your own key, typed in your own terminal (README, Setup):
+#   dvc remote modify --local b2 access_key_id <your_b2_key_id>
+#   dvc remote modify --local b2 secret_access_key <your_b2_application_key>
+# Read-only key (from the admin): dvc pull. Read-write key (data owner only): dvc push.
+['remote "b2"']
+    access_key_id = <your_b2_key_id>
+    secret_access_key = <your_b2_application_key>

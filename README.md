@@ -118,20 +118,21 @@ Limitation: training data covers 2011 to 2012, so recent operational data is nee
    ```
    Check: the prompt starts with `(bike-demand)` and `python --version` shows 3.12. If `environment.yml` changes later: `conda env update -f environment.yml --prune`
 3. In VS Code: `>Python: Select Interpreter`, pick `bike-demand`.
-4. Connect to the team's DagsHub storage. Create a token on DagsHub (**Your settings > Tokens**), then write your own login into `.dvc/config.local` (ignored by Git; never commit it or paste the token anywhere else):
+4. Get the data key. The data lives in the team's Backblaze B2 bucket (section [Data versioning](#data-versioning)). Ask the admin privately for the **read-only** key (a keyID and an applicationKey), then type it into your own terminal, never into a chat, a file or a commit:
    ```bash
-   dvc remote modify dagshub --local auth basic
-   dvc remote modify dagshub --local user YOUR_DAGSHUB_USERNAME
-   dvc remote modify dagshub --local password YOUR_DAGSHUB_TOKEN
+   dvc remote modify --local b2 access_key_id <your_b2_key_id>
+   dvc remote modify --local b2 secret_access_key <your_b2_application_key>
    ```
-   `.dvc/config.local.example` shows the resulting file. Check: `dvc remote list` shows `dagshub`.
+   DVC writes the key into `.dvc/config.local`, which Git ignores (`.dvc/config.local.example` shows its structure). Check: `git status` does not list `.dvc/config.local`. If a key ever lands anywhere else, tell the admin: the key is deleted in Backblaze and replaced.
 5. Download the data versioned in `dvc.lock` (`hour.csv` and the demo inference file):
    ```bash
    dvc pull
    ```
    Check: `data/raw/hour.csv` and `data/inference/inference_input.csv` exist. Never open and re-save them (Excel, an editor): that changes their fingerprint and DVC sees new data.
 
-   Only if you change the demo date: the demo file is built from `hour.csv` by `python scripts/make_demo_inference.py --date 2012-12-20 --history-days 29` (the defaults). There is no real "tomorrow" in a fixed 2012 dataset, so the script keeps the 29 days before the date (history up to 16:00 the day before; the 4-week features need it) plus that day's 24 hours with the demand removed. Then run `dvc add data/inference/inference_input.csv` and `dvc push`, and commit the new `.dvc` pointer with `dvc.lock`.
+   Without a key: download `hour.csv` (UCI Bike Sharing Dataset) into `data/raw/` and build the demo file with `python scripts/make_demo_inference.py`; `dvc status` must then show no changed data (same fingerprints as the pointers).
+
+   Only if you change the demo date: the demo file is built from `hour.csv` by `python scripts/make_demo_inference.py --date 2012-12-20 --history-days 29` (the defaults). There is no real "tomorrow" in a fixed 2012 dataset, so the script keeps the 29 days before the date (history up to 16:00 the day before; the 4-week features need it) plus that day's 24 hours with the demand removed. Then run `dvc add data/inference/inference_input.csv`, and the data owner (read-write key) runs `dvc push`; commit the new `.dvc` pointer with `dvc.lock`.
    **TEMP: demo only.** These rows may have appeared in training, so the forecast is a demonstration of the pipeline, never out-of-sample evidence.
 
 6. Optional, for experiment tracking: copy `.env.example` to `.env` and fill in your own W&B key and the team entity (see [Experiment tracking and model registry](#experiment-tracking-and-model-registry)). `.env` stays on your laptop (`.gitignore`); without it the pipeline still runs, untracked.
@@ -144,7 +145,7 @@ pytest -vv                                                                   # a
 pytest --cov=src --cov-branch --cov-report=term-missing --cov-fail-under=95  # branch coverage, fails below 95 %
 flake8 --max-complexity 10 src tests                                         # style and complexity: no output = clean
 ```
-The tests use small synthetic data only; they need neither `hour.csv`, the demo file nor DagsHub.
+The tests use small synthetic data only; they need neither `hour.csv`, the demo file nor a B2 key.
 
 ### Run
 ```bash
@@ -165,21 +166,28 @@ Every run also writes its log to `logs/pipeline.log` (console and file, same lin
 | --- | --- | --- |
 | `config.yaml` | Every non-secret setting: paths, target, split, cutoff, features, model, metric, gate, log level | Yes |
 | `.env` (from `.env.example`) | Your own keys on your laptop: `WANDB_API_KEY`, `WANDB_ENTITY`, `WANDB_MODE`, `MODEL_SOURCE`, `WANDB_MODEL_ALIAS` | No |
-| `.dvc/config.local` (from `.dvc/config.local.example`) | Your DagsHub username and token for `dvc pull` and `dvc push` | No |
-| GitHub Secrets and Variables | Keys and names for CI and the release workflow | No |
+| `.dvc/config.local` (written by `dvc remote modify --local`, structure in `.dvc/config.local.example`) | Your Backblaze B2 key: read-only for `dvc pull`; read-write only for the data owner's `dvc push` | No |
+| GitHub Secrets and Variables | Keys and names for CI and the release workflow; `B2_KEY_ID` and `B2_APPLICATION_KEY` hold the **read-only** B2 key for `dvc pull` in CI | No |
 | Render Environment | Keys the live API needs (prediction logs) | No |
 
 Same key name, separate copies: your laptop, GitHub and Render cannot read each other's settings. `src/config.py` reads `config.yaml` and, if present, `.env`; a value already set in the environment (CI, Render) is never overwritten. `src/logger.py` sets up logging once for the whole run.
 
 ### Data versioning
-Git keeps the code and two small pointer files; the CSVs themselves live on the team's public DagsHub storage (https://dagshub.com/segobe/MBDS_April2026_MLOps_Group3), the default DVC remote `dagshub` in `.dvc/config`.
+Git keeps the code and two small pointer files; the CSVs themselves live in the team's Backblaze B2 bucket `mlops-group-3` (folder `dvcstore`, S3 endpoint `https://s3.eu-central-003.backblazeb2.com`), the default DVC remote `b2` in `.dvc/config`. B2 speaks the S3 protocol, so DVC reaches it through the `dvc-s3` plugin (`environment.yml`). `.dvc/config` holds only the bucket and endpoint; the keys stay in each person's `.dvc/config.local` and in GitHub Secrets.
+
+Why the data is never in Git: Git keeps every version of every file forever, so a large or confidential CSV committed once stays in the history even after deletion. DVC keeps only a fingerprint in Git and the file itself in the bucket, and `dvc pull` fetches exactly the version a commit names.
+
+| Key | Can | Who has it |
+| --- | --- | --- |
+| `dvc-readonly` | `dvc pull` | Every member (from the admin) and CI (`B2_KEY_ID`, `B2_APPLICATION_KEY`) |
+| `dvc-readwrite` | `dvc pull` and `dvc push` | The data owner only (task 05), on their laptop |
 
 | File | In Git | What it records |
 | --- | --- | --- |
 | `data/raw/hour.csv.dvc`, `data/inference/inference_input.csv.dvc` | Yes | Fingerprint (MD5) and size of each CSV; `dvc pull` downloads exactly that version |
 | `dvc.yaml` | Yes | The one stage `pipeline`: command `python -m src.main`, its inputs (`src`, `config.yaml`, both CSVs) and outputs |
 | `dvc.lock` | Yes | Fingerprints of every input and output of the last `dvc repro`: which code, settings and data produced the model and forecast |
-| The CSVs, `clean.csv`, `model.joblib`, `predictions.csv` | No | Data on DagsHub; the three outputs are rebuilt by `dvc repro` (`cache: false`, never uploaded) |
+| The CSVs, `clean.csv`, `model.joblib`, `predictions.csv` | No | Data in the B2 bucket; the three outputs are rebuilt by `dvc repro` (`cache: false`, never uploaded) |
 
 `dvc.lock` must always match the code, `config.yaml` and the data in the same commit (a stale lock fails the reproducibility check). The pipeline is deterministic, so a fresh clone that runs `dvc pull` and `dvc repro` rebuilds the same files and leaves `git status` clean.
 
@@ -393,9 +401,9 @@ Current state after assignment 1. Phase 2 files (marked *planned*) are added by 
 ├── dvc.lock                            # fingerprints of code, config, data and outputs of the last run
 ├── .dvcignore                          # keeps __pycache__ out of the src fingerprint
 ├── .dvc/
-│   ├── config                          # default remote dagshub (DagsHub storage URL, no login)
-│   └── config.local.example            # placeholders for your DagsHub login (copy to config.local, ignored)
-├── data/                               # CSVs never committed: .dvc pointers in Git, data on DagsHub
+│   ├── config                          # default remote b2: Backblaze B2 bucket and endpoint, no key
+│   └── config.local.example            # structure of your B2 key in config.local (ignored), placeholders only
+├── data/                               # CSVs never committed: .dvc pointers in Git, data in the B2 bucket
 │   ├── raw/hour.csv.dvc                # pointer to UCI Bike Sharing hour.csv (dvc pull)
 │   ├── inference/inference_input.csv.dvc  # pointer to the TEMP demo file built from hour.csv
 │   └── processed/clean.csv             # written by the pipeline
