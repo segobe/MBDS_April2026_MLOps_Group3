@@ -13,8 +13,8 @@ Setup, tests and the pipeline run: [section 2](#2-setup-test-and-run). Results a
 | Code and pull requests | https://github.com/segobe/MBDS_April2026_MLOps_Group3 |
 | CI runs | https://github.com/segobe/MBDS_April2026_MLOps_Group3/actions |
 | Experiment tracking and model registry (W&B, public) | https://forge.coreweave.com/wandb/segobe-ie-university/bike-demand-forecast |
-| Live API (`/health`, `/docs`, `/predict`) | Render service URL, added at the first release |
-| Serving image | GitHub Container Registry (ghcr.io), added at the first release |
+| Live API | https://mbds-april2026-mlops-group3.onrender.com/health (status, model version, commit), https://mbds-april2026-mlops-group3.onrender.com/docs (try `POST /predict` with `scripts/sample_request.json`). The free service sleeps when idle: the first call can take about a minute |
+| Serving image (public) | `ghcr.io/segobe/mbds_april2026_mlops_group3`, one tag per release: https://github.com/segobe/MBDS_April2026_MLOps_Group3/pkgs/container/mbds_april2026_mlops_group3 |
 | Business video (10 minutes) | Link added when recorded |
 
 
@@ -392,6 +392,8 @@ It checks `/health`, posts `scripts/sample_request.json` to `/predict` (24 non-n
 
 The first release is a planned stop: Render can only run an image that exists, so `deploy` fails at "Check the deploy settings" the first time. Then: Render > New > Web Service > Existing Image > `ghcr.io/segobe/mbds_april2026_mlops_group3:<version>`, health check path `/health`, Auto-Deploy off; copy its Deploy Hook into `RENDER_DEPLOY_HOOK_URL` and its address into `RENDER_SERVICE_URL`; re-run the failed job. Every later release deploys without manual steps.
 
+If `publish-image` fails while installing the environment with a corrupted package download (`Found incorrect downloads`), it is a transient network error: open the run and use **Re-run failed jobs**; never publish a second release for it. If the push to ghcr.io is `denied`, check Settings > Actions > General > Workflow permissions: **Read and write permissions**.
+
 ### Team workflow
 1. Read `TEAM_BRIEF.md` (owners, branch names and shared decisions) and your task file (shared by the admin)
 2. Switch to `dev`, run `>Git: Pull`, then `>Git: Create Branch From...`, pick `dev`, and use your branch from the brief
@@ -498,15 +500,21 @@ Every file in the repository and who owns it (`TEAM_BRIEF.md`, Owners). Generate
 | Inputs | Calendar (hour, weekday, month, season, holiday, working day) and eight past-demand features that use only data up to 16:00 the day before (leakage test in `tests/test_clean_data.py`); no weather, no `casual` or `registered` |
 | Metric and gate | `weighted_mae` (under-forecasts weighted 2x); released only if `weighted_mae_ratio` (model / same hour last week) is at most 0.85 on the validation split (July to September 2012); a failed gate saves and registers nothing |
 | Gate result | Validation ratio 0.804: **met** (67.92 vs 84.45 rentals per hour); test split (October to December 2012), scored once: 0.713 |
-| Model version in production | W&B `bike_demand_model` version aliased `prod`, set at the first release (section 7) |
+| Model version in production | `bike_demand_model:v0` (W&B alias `prod`), shipped since release `v1.0.0`; `/health` reports it as `model_version` (section 7) |
 | Limits | Trained on 2011 to 2012 only, so recent data is needed before real use; system-wide only (no stations); the demo inference file is built from training-period data and is never out-of-sample evidence; no fallback forecast yet (section 1, Open gaps) |
 
 ## 6. Changelog
 
 One entry per release tag. Each entry names the model version it ships.
 
-### [Unreleased]
-- Phase 2 of the project: settings in `config.yaml`, logging to console and `logs/pipeline.log`, enforced quality gate (validation ratio 0.804), data versioned with DVC on Backblaze B2, W&B tracking and model registry, FastAPI service, Docker image from `conda-lock.yml`, CI on every pull request
+### [1.0.1] - 2026-12-02
+- Release notes: live links to the Render API, the ghcr.io image and the W&B project; the model card names the production model; changelog and releases table; note on re-running a failed `publish-image` job
+- Model unchanged: `bike_demand_model:v0`
+
+### [1.0.0] - 2026-12-02
+- First release of the final project, deployed to Render by `deploy.yml`
+- Settings in `config.yaml`, logging to console and `logs/pipeline.log`, enforced quality gate, data versioned with DVC on Backblaze B2, W&B tracking and model registry, FastAPI service, Docker image from `conda-lock.yml`, CI on every pull request, release and rollback workflow
+- Model: `bike_demand_model:v0` (W&B alias `prod`), validation `weighted_mae_ratio` 0.804 (gate 0.85), test split scored once 0.713
 
 ## 7. Releases
 
@@ -514,4 +522,4 @@ Every release is published from `main`; a release deploys its image to Render. A
 
 | Tag | Date | Model version (`prod`) | Note |
 | --- | --- | --- | --- |
-| Added at the first release | | | |
+| `v1.0.0` | 2026-12-02 | `bike_demand_model:v0` | First release; the first deploy stopped as planned until the Render service existed, then the re-run deployed it (live smoke test passed) |
