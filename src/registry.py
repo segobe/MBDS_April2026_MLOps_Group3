@@ -86,13 +86,15 @@ def load_serving_model(cfg: dict) -> tuple[object, str]:
 
     Inputs: cfg, the settings (paths section, and wandb for MODEL_SOURCE=wandb); MODEL_SOURCE from the
         environment: local (also when unset or empty) or wandb.
-    Outputs: (the fitted pipeline, its version: "local" for the file at paths.model, else such as "v7").
+    Outputs: (the fitted pipeline, its version: for the file at paths.model, MODEL_VERSION (set by the Docker
+        build, e.g. "v7") or else "local"; for wandb the resolved version such as "v7").
     Raises: ValueError for another MODEL_SOURCE; FileNotFoundError or RuntimeError when the model is not there.
-    Why: a laptop serves the model it just trained, the live service the version a person promoted.
+    Why: a laptop serves the model it just trained, the live service the version a person promoted; an image
+        with a baked-in model still reports which registry version it carries.
     """
     source = os.environ.get("MODEL_SOURCE") or "local"
     if source == "wandb":
         return load_prod_model(cfg)
     if source != "local":
         raise ValueError(f"Unknown MODEL_SOURCE '{source}'. Check .env or the environment: use local or wandb.")
-    return load_model(PROJECT_ROOT / cfg["paths"]["model"]), LOCAL_VERSION
+    return load_model(PROJECT_ROOT / cfg["paths"]["model"]), os.environ.get("MODEL_VERSION") or LOCAL_VERSION
