@@ -90,6 +90,14 @@ validation:
   integer_columns: ["cnt"]
   sum_rules:
     cnt: ["casual", "registered"] # checked in training mode only
+  column_types: # numeric, integer, datetime or string
+    ts: "datetime"
+    hr: "integer"
+    holiday: "integer"
+    workingday: "integer"
+    cnt: "numeric" # not integer: tomorrow's empty demand makes pandas store these three as float
+    casual: "numeric"
+    registered: "numeric"
 
 quality_gate:
   # The model replaces same hour last week only if it is at least 15 % better (README, Goal and success metrics)
