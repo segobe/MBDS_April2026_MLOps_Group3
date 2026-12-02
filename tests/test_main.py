@@ -4,6 +4,7 @@ Synthetic data in tmp_path only, never the real data/, models/ or reports/ folde
 """
 import logging
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -180,3 +181,45 @@ def test_integration_missing_tomorrow_rows_raises(monkeypatch: pytest.MonkeyPatc
     _patch_settings(monkeypatch, tmp_path, _make_raw_df(10))
     with pytest.raises(ValueError, match=r"SETTINGS\['paths'\]\['inference_data'\]"):
         pipeline.main()
+
+
+def test_integration_tracked_run_logs_one_artifact_with_lineage(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fake_wandb: SimpleNamespace
+) -> None:
+    """Gate met with tracking on: lineage in the run config, both metric sets, one artifact, run finished with 0."""
+    _patch_settings(monkeypatch, tmp_path, _make_inference_df())
+    monkeypatch.setenv("WANDB_MODE", "offline")
+    pipeline.main()
+    calls = fake_wandb.calls
+    assert calls["init"][0]["config"]["lineage"]["data_md5"] == "unknown"
+    logged_keys = {key for logged in calls["log"] for key in logged}
+    assert {"validation/weighted_mae_ratio", "test/weighted_mae_ratio"} <= logged_keys
+    [artifact] = calls["artifacts"]
+    assert {"git_commit", "data_md5", "model_class", "sklearn_version", "validation_weighted_mae_ratio",
+            "test_weighted_mae_ratio"} <= set(artifact.metadata)
+    assert artifact.metadata["model_class"] == "HistGradientBoostingRegressor"
+    assert artifact.files == [str(tmp_path / "models" / "model.joblib")] and calls["finish"] == [0]
+
+
+def test_integration_tracked_failed_gate_registers_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fake_wandb: SimpleNamespace
+) -> None:
+    """Gate not met with tracking on: validation metrics logged, no artifact, run finished as failed."""
+    _patch_settings(monkeypatch, tmp_path, _make_inference_df())
+    monkeypatch.setitem(pipeline.SETTINGS["quality_gate"], "threshold", 0.01)
+    monkeypatch.setenv("WANDB_MODE", "offline")
+    with pytest.raises(RuntimeError, match=r"Quality gate NOT met"):
+        pipeline.main()
+    assert "validation/weighted_mae_ratio" in fake_wandb.calls["log"][0]
+    assert fake_wandb.calls["artifacts"] == [] and fake_wandb.calls["finish"] == [1]
+
+
+def test_integration_tracked_pipeline_error_closes_run_as_failed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fake_wandb: SimpleNamespace
+) -> None:
+    """Any pipeline error closes the run as failed and is raised again unchanged."""
+    _patch_settings(monkeypatch, tmp_path, _make_raw_df(10))
+    monkeypatch.setenv("WANDB_MODE", "offline")
+    with pytest.raises(ValueError, match=r"SETTINGS\['paths'\]\['inference_data'\]"):
+        pipeline.main()
+    assert fake_wandb.calls["finish"] == [1]
