@@ -1,0 +1,8 @@
+# .dvc/config.local.example: your DagsHub login for `dvc pull` and `dvc push` (placeholders only, never real values)
+# Copy to .dvc/config.local (ignored by Git through .dvc/.gitignore) and replace each <...>, brackets included:
+#   cp .dvc/config.local.example .dvc/config.local
+# Or let DVC write the file (README, Setup step 4)
+['remote "dagshub"']
+    auth = basic
+    user = <your_dagshub_username>
+    password = <your_dagshub_token>

@@ -116,26 +116,25 @@ Limitation: training data covers 2011 to 2012, so recent operational data is nee
    ```
    Check: the prompt starts with `(bike-demand)` and `python --version` shows 3.12. If `environment.yml` changes later: `conda env update -f environment.yml --prune`
 3. In VS Code: `>Python: Select Interpreter`, pick `bike-demand`.
-4. Download `hour.csv` (UCI Bike Sharing Dataset) and place it in `data/raw/`.
-5. Build the demo inference file. There is no real "tomorrow" in a fixed 2012 dataset, so this takes the 29 days before 2012-12-20 (history ending at 16:00 the day before; the 4-week features need it) plus that day's 24 hours with the demand removed:
+4. Connect to the team's DagsHub storage. Create a token on DagsHub (**Your settings > Tokens**), then write your own login into `.dvc/config.local` (ignored by Git; never commit it or paste the token anywhere else):
    ```bash
-   python -c "
-   import pandas as pd
-   # TEMP: demo only, rows may have appeared in training
-   raw = pd.read_csv('data/raw/hour.csv')
-   date = pd.Timestamp('2012-12-20')
-   d = pd.to_datetime(raw['dteday'])
-   keep = (d >= date - pd.Timedelta(days=29)) & (d <= date) & ~((d == date - pd.Timedelta(days=1)) & (raw['hr'] >= 17))
-   demo = raw[keep].copy()
-   demo.loc[pd.to_datetime(demo['dteday']) == date, ['casual', 'registered', 'cnt']] = None
-   demo.to_csv('data/inference/inference_input.csv', index=False)
-   "
+   dvc remote modify dagshub --local auth basic
+   dvc remote modify dagshub --local user YOUR_DAGSHUB_USERNAME
+   dvc remote modify dagshub --local password YOUR_DAGSHUB_TOKEN
    ```
+   `.dvc/config.local.example` shows the resulting file. Check: `dvc remote list` shows `dagshub`.
+5. Download the data versioned in `dvc.lock` (`hour.csv` and the demo inference file):
+   ```bash
+   dvc pull
+   ```
+   Check: `data/raw/hour.csv` and `data/inference/inference_input.csv` exist. Never open and re-save them (Excel, an editor): that changes their fingerprint and DVC sees new data.
+
+   Only if you change the demo date: the demo file is built from `hour.csv` by `python scripts/make_demo_inference.py --date 2012-12-20 --history-days 29` (the defaults). There is no real "tomorrow" in a fixed 2012 dataset, so the script keeps the 29 days before the date (history up to 16:00 the day before; the 4-week features need it) plus that day's 24 hours with the demand removed. Then run `dvc add data/inference/inference_input.csv` and `dvc push`, and commit the new `.dvc` pointer with `dvc.lock`.
    **TEMP: demo only.** These rows may have appeared in training, so the forecast is a demonstration of the pipeline, never out-of-sample evidence.
 
 6. Optional, for experiment tracking: copy `.env.example` to `.env` and fill in your own W&B key and the team entity (see [Experiment tracking and model registry](#experiment-tracking-and-model-registry)). `.env` stays on your laptop (`.gitignore`); without it the pipeline still runs, untracked.
 
-Data, models, reports, logs and `.env` are never committed (`.gitignore`).
+Data, models, reports, logs, `.env` and `.dvc/config.local` are never committed (`.gitignore`); Git holds only the small `.dvc` pointers.
 
 ### Test (repo root, `bike-demand` active)
 ```bash
@@ -143,13 +142,13 @@ pytest -vv                                                                   # a
 pytest --cov=src --cov-branch --cov-report=term-missing --cov-fail-under=95  # branch coverage, fails below 95 %
 flake8 --max-complexity 10 src tests                                         # style and complexity: no output = clean
 ```
-The tests use small synthetic data only; they need neither `hour.csv` nor the demo file.
+The tests use small synthetic data only; they need neither `hour.csv`, the demo file nor DagsHub.
 
 ### Run
 ```bash
-python -m src.main
+dvc repro
 ```
-One command trains, checks the quality gate and forecasts tomorrow. It writes:
+One command trains, checks the quality gate and forecasts tomorrow: `dvc repro` runs `python -m src.main` (the stage in `dvc.yaml`) when the code, `config.yaml` or the data changed, and otherwise reports `Data and pipelines are up to date`. Never run both commands: DVC already runs `main.py`. It writes:
 
 | Output | What it is for |
 | --- | --- |
@@ -157,18 +156,36 @@ One command trains, checks the quality gate and forecasts tomorrow. It writes:
 | `models/model.joblib` | The fitted pipeline (feature recipe + model), reused for the forecast |
 | `reports/predictions.csv` | Tomorrow's forecast: `ts` (hour) and `prediction` (rentals), 24 rows |
 
-Every run also writes its log to `logs/pipeline.log` (console and file, same lines); the log states whether the quality gate is met. If it is not, the run stops with an error before saving: no new model and no new forecast are written (files from an earlier run stay as they were). After a met gate the test split is scored once and logged as a report (never used for choices). With a W&B key set, the same run is also recorded in W&B (next section). Always start the pipeline with `python -m`, not the VS Code Run button. Every setting (paths, cutoff, split, model, gate, log level) lives in `config.yaml`; change values there only, never in the code.
+Every run also writes its log to `logs/pipeline.log` (console and file, same lines); the log states whether the quality gate is met. If it is not, the run stops with an error before saving: no new model and no new forecast are written (files from an earlier run stay as they were), `dvc repro` fails too and `dvc.lock` is not updated. After a met gate the test split is scored once and logged as a report (never used for choices). With a W&B key set, the same run is also recorded in W&B (section [Experiment tracking and model registry](#experiment-tracking-and-model-registry)). Always start the pipeline from the terminal, not the VS Code Run button. Every setting (paths, cutoff, split, model, gate, log level) lives in `config.yaml`; change values there only, never in the code.
 
 ### Configuration and secrets
 | Place | Holds | In Git? |
 | --- | --- | --- |
 | `config.yaml` | Every non-secret setting: paths, target, split, cutoff, features, model, metric, gate, log level | Yes |
 | `.env` (from `.env.example`) | Your own keys on your laptop: `WANDB_API_KEY`, `WANDB_ENTITY`, `WANDB_MODE`, `MODEL_SOURCE`, `WANDB_MODEL_ALIAS` | No |
-| `.dvc/config.local` | Your DagsHub login, once data versioning exists | No |
+| `.dvc/config.local` (from `.dvc/config.local.example`) | Your DagsHub username and token for `dvc pull` and `dvc push` | No |
 | GitHub Secrets and Variables | Keys and names for CI and the release workflow | No |
 | Render Environment | Keys the live API needs (prediction logs) | No |
 
 Same key name, separate copies: your laptop, GitHub and Render cannot read each other's settings. `src/config.py` reads `config.yaml` and, if present, `.env`; a value already set in the environment (CI, Render) is never overwritten. `src/logger.py` sets up logging once for the whole run.
+
+### Data versioning
+Git keeps the code and two small pointer files; the CSVs themselves live on the team's public DagsHub storage (https://dagshub.com/segobe/MBDS_April2026_MLOps_Group3), the default DVC remote `dagshub` in `.dvc/config`.
+
+| File | In Git | What it records |
+| --- | --- | --- |
+| `data/raw/hour.csv.dvc`, `data/inference/inference_input.csv.dvc` | Yes | Fingerprint (MD5) and size of each CSV; `dvc pull` downloads exactly that version |
+| `dvc.yaml` | Yes | The one stage `pipeline`: command `python -m src.main`, its inputs (`src`, `config.yaml`, both CSVs) and outputs |
+| `dvc.lock` | Yes | Fingerprints of every input and output of the last `dvc repro`: which code, settings and data produced the model and forecast |
+| The CSVs, `clean.csv`, `model.joblib`, `predictions.csv` | No | Data on DagsHub; the three outputs are rebuilt by `dvc repro` (`cache: false`, never uploaded) |
+
+`dvc.lock` must always match the code, `config.yaml` and the data in the same commit (a stale lock fails the reproducibility check). The pipeline is deterministic, so a fresh clone that runs `dvc pull` and `dvc repro` rebuilds the same files and leaves `git status` clean.
+
+| Change | Then |
+| --- | --- |
+| `src/` or `config.yaml` (every such pull request) | `dvc repro`, commit the new `dvc.lock` with the change |
+| New version of a CSV | `dvc add <file>`, `dvc repro`, `dvc push`, commit the `.dvc` pointer and `dvc.lock` |
+| Nothing (check only) | `dvc status` prints `Data and pipelines are up to date` |
 
 ### Experiment tracking and model registry
 Weights & Biases (W&B) records every training run and keeps the models that passed the gate as versions of one artifact. `src/main.py` owns the run; only `src/tracking.py` (writes) and `src/registry.py` (reads) import `wandb`.
@@ -303,7 +320,7 @@ conda-lock -f environment.yml -p linux-64 --check-input-hash   # says the lock i
 | Sensitivity at `under_weight` 1.5 and 3 | 0.823 and 0.781: the decision does not change | `notebooks/gate_improvement.ipynb` |
 | Test split, scored once after the choice | ratio 0.713 (75.7 vs 106.2 rentals per hour, October to December 2012) | `notebooks/gate_improvement.ipynb` |
 | Training time and time to forecast one day | 2.4 s training; the whole run, including the 24-hour forecast, about 7 s | `main` log |
-| Size of the system: modules, tests, branch coverage | 14 modules, 219 tests, 99 % | pytest output |
+| Size of the system: modules, tests, branch coverage | 14 modules, 261 tests, 99 % | pytest output |
 
 How the ratio got below the gate, all chosen on the validation split:
 
@@ -315,7 +332,7 @@ How the ratio got below the gate, all chosen on the validation split:
 
 Neither change works alone: the new features with the old trees give 0.933, the small trees without the new features 0.99 to 1.04. `max_iter` 600 sits in the middle of a plateau (0.80 to 0.81 from 500 to 1000 iterations), so the result does not depend on one lucky setting. 2-week versions of the features stay at 0.85 to 0.88, so the 4-week history is needed. The test split was scored only once, in the notebook, for the configuration already chosen, and was never used for choices.
 
-**Value, cost and complexity.** The model now passes the gate: it beats same hour last week by 20 % on validation and by 29 % on the test period, scored once. The safety net makes that number trustworthy: every run validates the data, inserts and flags missing hours, enforces the 17:00 cutoff (a leakage test proves no feature, including the three new ones, reads later data), and reports the gate on hours the model never saw. The cost is small: a full run takes about 7 seconds, far inside the 18:00 to 18:30 window, so the EUR 20 to 100 per month infrastructure estimate is generous. The complexity is the real price: fourteen modules, 219 tests and the team rules to maintain, against one notebook. The gate is enforced (a failed gate saves no model); the complexity pays off fully once the release path is built on top of it.
+**Value, cost and complexity.** The model now passes the gate: it beats same hour last week by 20 % on validation and by 29 % on the test period, scored once. The safety net makes that number trustworthy: every run validates the data, inserts and flags missing hours, enforces the 17:00 cutoff (a leakage test proves no feature, including the three new ones, reads later data), and reports the gate on hours the model never saw. The cost is small: a full run takes about 7 seconds, far inside the 18:00 to 18:30 window, so the EUR 20 to 100 per month infrastructure estimate is generous. The complexity is the real price: fourteen modules, 261 tests and the team rules to maintain, against one notebook. The gate is enforced (a failed gate saves no model); the complexity pays off fully once the release path is built on top of it.
 
 ### README agrees with the settings
 | Item | README | Setting (`config.yaml`) | Agrees |
@@ -345,9 +362,15 @@ Current state after assignment 1. Phase 2 files (marked *planned*) are added by 
 ├── Dockerfile                          # serving image: locked env pruned to serving packages, non-root, /health check
 ├── .dockerignore                       # allow-list: only the files the image needs enter the build
 ├── .flake8 / pytest.ini                # quality tool settings (120 characters, tests in tests/)
-├── data/                               # never committed; planned: .dvc pointers to DagsHub
-│   ├── raw/hour.csv                    # UCI Bike Sharing, downloaded by hand (section 2)
-│   ├── inference/inference_input.csv   # TEMP demo file built from hour.csv (section 2)
+├── dvc.yaml                            # one stage: dvc repro runs python -m src.main            Sebastiano Cuniberti
+├── dvc.lock                            # fingerprints of code, config, data and outputs of the last run
+├── .dvcignore                          # keeps __pycache__ out of the src fingerprint
+├── .dvc/
+│   ├── config                          # default remote dagshub (DagsHub storage URL, no login)
+│   └── config.local.example            # placeholders for your DagsHub login (copy to config.local, ignored)
+├── data/                               # CSVs never committed: .dvc pointers in Git, data on DagsHub
+│   ├── raw/hour.csv.dvc                # pointer to UCI Bike Sharing hour.csv (dvc pull)
+│   ├── inference/inference_input.csv.dvc  # pointer to the TEMP demo file built from hour.csv
 │   └── processed/clean.csv             # written by the pipeline
 ├── models/model.joblib                 # written by the pipeline (ignored by Git)
 ├── reports/predictions.csv             # tomorrow's 24 forecasts (ignored by Git)
@@ -371,9 +394,10 @@ Current state after assignment 1. Phase 2 files (marked *planned*) are added by 
 │   ├── registry.py      # resolves the prod alias, downloads the model (reads)      Ahsan Shaik
 │   └── api.py           # FastAPI service: /health, /predict, /docs                 Daniella Jimenez
 ├── scripts/
+│   ├── make_demo_inference.py          # builds the TEMP demo inference file (--date, --history-days)   Sebastiano Cuniberti
 │   ├── sample_request.json             # demo request for /predict (TEMP: demo only)
 │   └── prune_env.py                    # Docker build: lists the packages serving does not need   Ahsan Shaik
 └── tests/               # one test file per module, unit and integration tests
 ```
 
-Planned in phase 2: `dvc.yaml`, `dvc.lock`, `scripts/` (smoke test, prod model download). Each owner adds their files to this tree in their pull request.
+Planned in phase 2: more `scripts/` (smoke test, prod model download). Each owner adds their files to this tree in their pull request.

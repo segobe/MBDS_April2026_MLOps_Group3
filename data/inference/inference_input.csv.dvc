@@ -1,0 +1,5 @@
+outs:
+- md5: 7f36bfb33e3efba277c2a3808ea20db7
+  size: 51865
+  hash: md5
+  path: inference_input.csv
