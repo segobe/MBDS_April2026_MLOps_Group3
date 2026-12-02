@@ -107,3 +107,32 @@ def test_unit_load_prod_model_returns_model_and_version(
     fake_wandb.store[PROD_REF] = fake_wandb.registry_artifact("v7", _stored_model(tmp_path))
     model, version = registry.load_prod_model(_cfg(tmp_path / "models" / "model.joblib"))
     assert (model, version) == ({"model": "stand-in"}, "v7")
+
+
+@pytest.mark.parametrize("source", [None, "", "local"])
+def test_unit_serving_model_local(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, source: str | None) -> None:
+    """MODEL_SOURCE unset, empty or local loads the file at paths.model and reports version "local"."""
+    joblib.dump({"weights": [1, 2]}, tmp_path / "model.joblib")
+    monkeypatch.delenv("MODEL_SOURCE", raising=False)
+    if source is not None:
+        monkeypatch.setenv("MODEL_SOURCE", source)
+
+    loaded = registry.load_serving_model({"paths": {"model": str(tmp_path / "model.joblib")}})
+
+    assert loaded == ({"weights": [1, 2]}, "local")
+
+
+def test_unit_serving_model_wandb_uses_prod(monkeypatch: pytest.MonkeyPatch) -> None:
+    """MODEL_SOURCE=wandb returns what load_prod_model returns."""
+    monkeypatch.setenv("MODEL_SOURCE", "wandb")
+    monkeypatch.setattr(registry, "load_prod_model", lambda cfg: (cfg["name"], "v7"))
+
+    assert registry.load_serving_model({"name": "prod model"}) == ("prod model", "v7")
+
+
+def test_unit_serving_model_unknown_source_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Any other MODEL_SOURCE raises ValueError naming the value and the variable."""
+    monkeypatch.setenv("MODEL_SOURCE", "s3")
+
+    with pytest.raises(ValueError, match=r"MODEL_SOURCE 's3'.*local.*wandb"):
+        registry.load_serving_model({})
