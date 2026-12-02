@@ -1,4 +1,5 @@
 [core]
-    remote = dagshub
-['remote "dagshub"']
-    url = https://dagshub.com/segobe/MBDS_April2026_MLOps_Group3.dvc
+    remote = b2
+['remote "b2"']
+    url = s3://mlops-group-3/dvcstore
+    endpointurl = https://s3.eu-central-003.backblazeb2.com
