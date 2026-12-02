@@ -39,9 +39,9 @@ def clean_pipeline_logging() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def wandb_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Run every test with WANDB_MODE=disabled and no W&B key, entity or alias; single tests switch it on."""
+    """Run every test with WANDB_MODE=disabled and no W&B key, entity, alias or image model version."""
     monkeypatch.setenv("WANDB_MODE", "disabled")
-    for name in ("WANDB_API_KEY", "WANDB_ENTITY", "WANDB_MODEL_ALIAS"):
+    for name in ("WANDB_API_KEY", "WANDB_ENTITY", "WANDB_MODEL_ALIAS", "MODEL_VERSION"):
         monkeypatch.delenv(name, raising=False)
 
 

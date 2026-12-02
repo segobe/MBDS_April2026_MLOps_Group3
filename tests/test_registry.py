@@ -122,6 +122,20 @@ def test_unit_serving_model_local(monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
     assert loaded == ({"weights": [1, 2]}, "local")
 
 
+@pytest.mark.parametrize("image_version, expected", [("v0", "v0"), ("", "local")])
+def test_unit_serving_model_local_reports_image_version(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, image_version: str, expected: str
+) -> None:
+    """A local model reports MODEL_VERSION (set by the Docker build) when it is set, else "local"."""
+    joblib.dump({"weights": [1, 2]}, tmp_path / "model.joblib")
+    monkeypatch.delenv("MODEL_SOURCE", raising=False)
+    monkeypatch.setenv("MODEL_VERSION", image_version)
+
+    loaded = registry.load_serving_model({"paths": {"model": str(tmp_path / "model.joblib")}})
+
+    assert loaded == ({"weights": [1, 2]}, expected)
+
+
 def test_unit_serving_model_wandb_uses_prod(monkeypatch: pytest.MonkeyPatch) -> None:
     """MODEL_SOURCE=wandb returns what load_prod_model returns."""
     monkeypatch.setenv("MODEL_SOURCE", "wandb")
