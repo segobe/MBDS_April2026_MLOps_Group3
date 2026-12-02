@@ -2,10 +2,20 @@
 
 [![CI](https://github.com/segobe/MBDS_April2026_MLOps_Group3/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/segobe/MBDS_April2026_MLOps_Group3/actions/workflows/ci.yml)
 
-> Capital Bikeshare should fund this MLOps forecasting system because gated releases, drift monitoring and automatic fallback keep tomorrow's crew plans reliable, unlike one-off notebooks.
+> Capital Bikeshare should fund this MLOps forecasting system because every forecast comes from a model that passed a quality gate, can be traced to its code and data, and can be rolled back in minutes, unlike a one-off notebook.
 
 ## Quick start
-Setup, tests and the pipeline run: [section 2](#2-setup-test-and-run). Results and evidence: [section 3](#3-results-and-evidence).
+Setup, tests and the pipeline run: [section 2](#2-setup-test-and-run). Results and evidence: [section 3](#3-results-and-evidence). Model card, changelog and releases: [sections 5 to 7](#5-model-card).
+
+### Live links
+| What | Where |
+| --- | --- |
+| Code and pull requests | https://github.com/segobe/MBDS_April2026_MLOps_Group3 |
+| CI runs | https://github.com/segobe/MBDS_April2026_MLOps_Group3/actions |
+| Experiment tracking and model registry (W&B, public) | https://forge.coreweave.com/wandb/segobe-ie-university/bike-demand-forecast |
+| Live API (`/health`, `/docs`, `/predict`) | Render service URL, added at the first release |
+| Serving image | GitHub Container Registry (ghcr.io), added at the first release |
+| Business video (10 minutes) | Link added when recorded |
 
 
 ## 1. Business case
@@ -197,6 +207,8 @@ Why the data is never in Git: Git keeps every version of every file forever, so 
 | New version of a CSV | `dvc add <file>`, `dvc repro`, `dvc push`, commit the `.dvc` pointer and `dvc.lock` |
 | Nothing (check only) | `dvc status` prints `Data and pipelines are up to date` |
 
+The B2 bucket is private (keys only for the team and CI). The data itself is public: `hour.csv` is the UCI Bike Sharing file and the demo inference file is rebuilt from it by `scripts/make_demo_inference.py`, so anyone can reproduce `dvc.lock` without our keys: download `hour.csv` (Setup, step 4), build the demo file, run `dvc repro`. The fingerprints in `data/raw/hour.csv.dvc` and `dvc.lock` prove it is the same data.
+
 ### Experiment tracking and model registry
 Weights & Biases (W&B) records every training run and keeps the models that passed the gate as versions of one artifact. `src/main.py` owns the run; only `src/tracking.py` (writes) and `src/registry.py` (reads) import `wandb`.
 
@@ -321,7 +333,7 @@ conda-lock -f environment.yml -p linux-64 --check-input-hash   # says the lock i
 | Job, step | What it checks | Fails when |
 | --- | --- | --- |
 | `lint`: flake8 | `flake8 --max-complexity 10 src tests` and the grader's `flake8 --isolated --max-line-length=120 --extend-ignore=E203 src tests` | Any flake8 message |
-| `lint`: secrets | `detect-secrets` (1.5.0) rescans every tracked file against `.secrets.baseline` | Any finding not audited as a false positive |
+| `lint`: secrets | `detect-secrets` (1.5.0) scans every tracked file except the hash-only files (`conda-lock.yml`, `dvc.lock`, `data/*.dvc`) and the notebooks (plot images) | Any finding |
 | `test-and-build` 1 | Installs the exact linux-64 versions from `conda-lock.yml` (the same lock as the Docker image), packages cached between runs | The lock cannot be installed |
 | `test-and-build` 2 | `dvc pull` downloads the data version named by the `.dvc` pointers from the B2 bucket; then `dvc status` checks that `dvc.lock` records this commit's code, `config.yaml` and data | Missing key or data; **stale `dvc.lock`** (run `dvc repro` locally and commit `dvc.lock`) |
 | `test-and-build` 3 | `dvc repro`: the full pipeline with the enforced quality gate | The gate is not met (no model is saved) or any pipeline error |
@@ -336,15 +348,12 @@ The `dvc.lock` check compares inputs only (code, settings, data). Outputs are re
 
 **Read a failed run.** On the pull request, **Details** next to the red check opens the run; the red step shows the command and its output, the **Summary** page shows the gate result, and the artifact `ci-<commit SHA>` at the bottom of the Summary page holds `logs/pipeline.log`, `dvc.lock` and the coverage report. Run the same command locally (section 2, Test and Run) to reproduce it before pushing a fix.
 
-**Secret scan baseline.** `.secrets.baseline` lists the findings audited by hand as false positives: the PNG plot images embedded in the notebooks. Generated checksum files (`conda-lock.yml`, `dvc.lock`, `data/*.dvc`) are excluded from the scan. If the scan flags a new line:
-- A real key: remove it, rotate the key, tell the admin. Never add it to the baseline.
-- A false positive (for example a new notebook plot): refresh the baseline in a throwaway environment and label it, so your `bike-demand` environment stays as `environment.yml` defines it:
-  ```bash
-  python -m venv /tmp/ds && /tmp/ds/bin/pip install detect-secrets==1.5.0
-  /tmp/ds/bin/detect-secrets scan --baseline .secrets.baseline
-  /tmp/ds/bin/detect-secrets audit .secrets.baseline   # answer "n" (not a secret) for each false positive
-  ```
-  Commit the updated `.secrets.baseline`; the reviewer checks every new entry.
+**Secret scan.** The scan skips only the files that hold hashes by design (`conda-lock.yml`, `dvc.lock`, `data/*.dvc`) and the notebooks, whose plot images are long base64 strings; every other tracked file must have zero findings. There is no baseline file on purpose: a baseline stores hashed findings itself, which a plain `detect-secrets scan` of the repository flags again. Check locally before pushing, in a throwaway environment so `bike-demand` stays as `environment.yml` defines it:
+```bash
+python -m venv /tmp/ds && /tmp/ds/bin/pip install detect-secrets==1.5.0
+/tmp/ds/bin/detect-secrets scan --exclude-files '^(conda-lock\.yml|dvc\.lock|data/.*\.dvc|notebooks/.*\.ipynb)$'
+```
+The `results` must be empty. A real key found: remove it, rotate the key, tell the admin. Never paste a key into a notebook either: the notebooks are skipped by the scan, so reviewers check them by eye.
 
 ### Team workflow
 1. Read `TEAM_BRIEF.md` (owners, branch names and shared decisions) and your task file (shared by the admin)
@@ -388,59 +397,80 @@ Neither change works alone: the new features with the old trees give 0.933, the 
 
 ## 4. Repository structure
 
-Current state after assignment 1. Phase 2 files (marked *planned*) are added by their owners, one pull request per upgrade (order and owners in `TEAM_BRIEF.md`).
+Every file in the repository and who owns it (`TEAM_BRIEF.md`, Owners). Generated and ignored by Git: `data/**/*.csv`, `models/`, `reports/`, `logs/`, `wandb/`, `.env`, `.dvc/config.local`.
 
 ```text
 .
 ├── .github/
-│   ├── pull_request_template.md
+│   ├── pull_request_template.md         # checklist shown on every pull request                              Sebastian Gollhofer
 │   └── workflows/
-│       └── ci.yml                      # lint, secret scan; locked env, dvc pull, dvc repro + gate, tests, Docker build   Sebastiano Cuniberti
-├── .secrets.baseline                   # detect-secrets: findings audited as false positives (notebook images)
-├── config.yaml                         # all non-secret settings, read by src/config.py
-├── .env.example                        # names of secrets only, never values (copy to .env)
-├── logs/pipeline.log                   # written by every run (ignored by Git)
-├── environment.yml                     # dependencies, Python 3.12 pinned
-├── conda-lock.yml                      # exact linux-64 versions for CI and Docker (conda-lock -f environment.yml -p linux-64)
-├── Dockerfile                          # serving image: locked env pruned to serving packages, non-root, /health check
-├── .dockerignore                       # allow-list: only the files the image needs enter the build
-├── .flake8 / pytest.ini                # quality tool settings (120 characters, tests in tests/)
-├── dvc.yaml                            # one stage: dvc repro runs python -m src.main            Sebastiano Cuniberti
-├── dvc.lock                            # fingerprints of code, config, data and outputs of the last run
-├── .dvcignore                          # keeps __pycache__ out of the src fingerprint
+│       └── ci.yml                       # every PR: lint, secret scan; locked env, dvc pull, dvc repro + gate, tests, Docker build   Sebastiano Cuniberti
+├── config.yaml                          # every non-secret setting: paths, split, cutoff, features, model, gate, W&B, API   Sebastian Gollhofer
+├── .env.example                         # names of the secrets and switches, never values (copy to .env)      Ahsan Shaik
+├── environment.yml                      # dependencies, Python 3.12 pinned                                     Sebastian Gollhofer
+├── conda-lock.yml                       # exact linux-64 versions for CI and Docker                            Ahsan Shaik
+├── Dockerfile                           # serving image: locked env pruned to serving packages, non-root, /health check   Ahsan Shaik
+├── .dockerignore                        # allow-list: only the files the image needs enter the build           Ahsan Shaik
+├── .flake8, pytest.ini                  # quality tool settings (120 characters, tests in tests/)              Sebastian Gollhofer
+├── dvc.yaml                             # one stage: dvc repro runs python -m src.main                         Sebastiano Cuniberti
+├── dvc.lock                             # fingerprints of code, config, data and outputs of the last run       Sebastiano Cuniberti
+├── .dvcignore                           # keeps __pycache__ out of the src fingerprint                         Sebastiano Cuniberti
 ├── .dvc/
-│   ├── config                          # default remote b2: Backblaze B2 bucket and endpoint, no key
-│   └── config.local.example            # structure of your B2 key in config.local (ignored), placeholders only
-├── data/                               # CSVs never committed: .dvc pointers in Git, data in the B2 bucket
-│   ├── raw/hour.csv.dvc                # pointer to UCI Bike Sharing hour.csv (dvc pull)
-│   ├── inference/inference_input.csv.dvc  # pointer to the TEMP demo file built from hour.csv
-│   └── processed/clean.csv             # written by the pipeline
-├── models/model.joblib                 # written by the pipeline (ignored by Git)
-├── reports/predictions.csv             # tomorrow's 24 forecasts (ignored by Git)
-├── notebooks/
-│   ├── bike_demand_forecast.ipynb      # original notebook, kept frozen for comparison
-│   ├── max_iter_and_gate.ipynb         # max_iter, gate sensitivity, runtimes (imports src/)
-│   └── gate_improvement.ipynb          # trend features and model settings that pass the gate (imports src/)   Daniel Rodriguez
+│   ├── config                           # default remote b2: Backblaze B2 bucket and endpoint, no key          Sebastiano Cuniberti
+│   └── config.local.example             # structure of a B2 key for config.local (ignored), placeholders only  Sebastiano Cuniberti
+├── data/
+│   ├── raw/hour.csv.dvc                 # pointer to UCI Bike Sharing hour.csv in the B2 bucket                Sebastiano Cuniberti
+│   └── inference/inference_input.csv.dvc   # pointer to the TEMP demo file built from hour.csv                 Sebastiano Cuniberti
+├── notebooks/                           # the lab: exploration only, imports from src/
+│   ├── bike_demand_forecast.ipynb       # original assignment 1 notebook, kept frozen for comparison           Sebastian Gollhofer
+│   ├── max_iter_and_gate.ipynb          # max_iter, gate sensitivity, runtimes                                 Sebastian Gollhofer
+│   └── gate_improvement.ipynb           # trend features and model settings that pass the gate                 Daniel Rodriguez
 ├── src/
-│   ├── main.py          # orchestrates every step, split and quality gate          Sebastian Gollhofer
-│   ├── config.py        # reads config.yaml and the optional .env                  Sebastian Gollhofer
-│   ├── logger.py        # console and logs/pipeline.log, set up once               Sebastian Gollhofer
-│   ├── utils.py         # CSV and model read/write helpers                         Daniel Rodriguez
-│   ├── load_data.py     # reads the raw CSV                                         Daniel Rodriguez
-│   ├── clean_data.py    # hourly calendar, 17:00 cutoff features, no leakage        Sebastian Gollhofer
-│   ├── validate.py      # data quality rules, never fixes data                      Daniella Jimenez
-│   ├── features.py      # unfitted feature recipe (calendar + past demand)          Daniel Rodriguez
-│   ├── train.py         # fits the pipeline (quantile loss 2/3)                     Ahsan Shaik
-│   ├── evaluate.py      # weighted_mae and ratio to same hour last week             Sebastiano Cuniberti
-│   ├── infer.py         # predictions for tomorrow, clipped at 0                    Daniel Rodriguez
-│   ├── tracking.py      # W&B runs, lineage, metrics, model artifact (writes)       Ahsan Shaik
-│   ├── registry.py      # resolves the prod alias, downloads the model (reads)      Ahsan Shaik
-│   └── api.py           # FastAPI service: /health, /predict, /docs                 Daniella Jimenez
+│   ├── main.py          # orchestrates every step, split, enforced quality gate, owns the W&B run   Sebastian Gollhofer
+│   ├── config.py        # reads config.yaml and the optional .env                                   Sebastian Gollhofer
+│   ├── logger.py        # console and logs/pipeline.log, set up once                                Sebastian Gollhofer
+│   ├── utils.py         # CSV and model read/write helpers                                          Daniel Rodriguez
+│   ├── load_data.py     # reads the raw CSV                                                          Daniel Rodriguez
+│   ├── clean_data.py    # hourly calendar, 17:00 cutoff features, no leakage                         Sebastian Gollhofer
+│   ├── validate.py      # data quality and column type rules, never fixes data                       Daniella Jimenez
+│   ├── features.py      # unfitted feature recipe (calendar + past demand)                           Daniel Rodriguez
+│   ├── train.py         # fits the pipeline (quantile loss 2/3)                                      Ahsan Shaik
+│   ├── evaluate.py      # weighted_mae and ratio to same hour last week                              Sebastiano Cuniberti
+│   ├── infer.py         # forecasts for tomorrow from raw rows, shared by main and the API           Daniel Rodriguez
+│   ├── tracking.py      # W&B runs, lineage, metrics, model artifact (writes)                        Ahsan Shaik
+│   ├── registry.py      # resolves the prod alias, downloads the model (reads)                       Ahsan Shaik
+│   └── api.py           # FastAPI service: /health, /predict, /docs; no ML logic                     Daniella Jimenez
 ├── scripts/
-│   ├── make_demo_inference.py          # builds the TEMP demo inference file (--date, --history-days)   Sebastiano Cuniberti
-│   ├── sample_request.json             # demo request for /predict (TEMP: demo only)
-│   └── prune_env.py                    # Docker build: lists the packages serving does not need   Ahsan Shaik
-└── tests/               # one test file per module, unit and integration tests
+│   ├── make_demo_inference.py           # builds the TEMP demo inference file (--date, --history-days)        Sebastiano Cuniberti
+│   ├── sample_request.json              # demo request for /predict, used by the grader (TEMP: demo only)     Daniella Jimenez
+│   └── prune_env.py                     # Docker build: lists the packages serving does not need              Ahsan Shaik
+└── tests/                               # one test file per module (unit and integration), conftest.py with the fake W&B; each module's owner owns its tests
 ```
 
-Planned in phase 2: `.github/workflows/deploy.yml` and `release-guard.yml` (task 10), more `scripts/` (smoke test, prod model download). Each owner adds their files to this tree in their pull request.
+## 5. Model card
+
+| Item | Value |
+| --- | --- |
+| Use | System-wide forecast of rentals for each hour of tomorrow, made at 18:00 with data up to 17:00; the Operations Manager uses it to set crew hours per shift and approves the roster (section 1, Solution) |
+| Model | scikit-learn pipeline: feature recipe + `HistGradientBoostingRegressor`, quantile loss at 2/3 (under-forecasts cost twice as much); settings in `config.yaml` |
+| Data | UCI Bike Sharing `hour.csv`, January 2011 to December 2012, 17,379 hours plus 165 inserted missing hours (zero rentals, flagged); version: md5 in `data/raw/hour.csv.dvc` |
+| Inputs | Calendar (hour, weekday, month, season, holiday, working day) and eight past-demand features that use only data up to 16:00 the day before (leakage test in `tests/test_clean_data.py`); no weather, no `casual` or `registered` |
+| Metric and gate | `weighted_mae` (under-forecasts weighted 2x); released only if `weighted_mae_ratio` (model / same hour last week) is at most 0.85 on the validation split (July to September 2012); a failed gate saves and registers nothing |
+| Gate result | Validation ratio 0.804: **met** (67.92 vs 84.45 rentals per hour); test split (October to December 2012), scored once: 0.713 |
+| Model version in production | W&B `bike_demand_model` version aliased `prod`, set at the first release (section 7) |
+| Limits | Trained on 2011 to 2012 only, so recent data is needed before real use; system-wide only (no stations); the demo inference file is built from training-period data and is never out-of-sample evidence; no fallback forecast yet (section 1, Open gaps) |
+
+## 6. Changelog
+
+One entry per release tag. Each entry names the model version it ships.
+
+### [Unreleased]
+- Phase 2 of the project: settings in `config.yaml`, logging to console and `logs/pipeline.log`, enforced quality gate (validation ratio 0.804), data versioned with DVC on Backblaze B2, W&B tracking and model registry, FastAPI service, Docker image from `conda-lock.yml`, CI on every pull request
+
+## 7. Releases
+
+Every release is published from `main`; a release deploys its image to Render. A rollback redeploys an earlier image by its tag (section 2, CI/CD, added with the release workflow).
+
+| Tag | Date | Model version (`prod`) | Note |
+| --- | --- | --- | --- |
+| Added at the first release | | | |

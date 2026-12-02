@@ -161,13 +161,13 @@ def _data_md5(raw_data_path: Path) -> str:
     Inputs: raw_data_path, the raw CSV (config.yaml: paths.raw_data); the pointer sits next to it.
     Outputs: outs[0].md5 from the pointer, or "unknown" if there is no pointer yet.
     Raises: ValueError when the pointer exists but has no outs[0].md5.
-    Why: DVC already computed the md5; reading it ties the run to the exact data version on DagsHub.
+    Why: DVC already computed the md5; reading it ties the run to the exact data version in the B2 bucket.
     """
     pointer = Path(f"{raw_data_path}.dvc")
     if not pointer.is_file():
         logger.warning("No DVC pointer %s: lineage records data md5 '%s'", pointer, UNKNOWN)
         return UNKNOWN
-    content = yaml.safe_load(pointer.read_text())
+    content = yaml.safe_load(pointer.read_text(encoding="utf-8"))
     outs = content.get("outs") if isinstance(content, dict) else None
     if not outs or not isinstance(outs[0], dict) or "md5" not in outs[0]:
         raise ValueError(f"{pointer} has no outs[0].md5. Recreate it with: dvc add {raw_data_path}")
