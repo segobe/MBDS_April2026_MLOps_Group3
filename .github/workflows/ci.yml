@@ -1,0 +1,95 @@
+# .github/workflows/ci.yml: checks every pull request into dev and main, and every push to main
+# Part A (task 09): lint + secret scan, and the test suite with branch coverage.
+# Branch protection on dev and main requires both jobs (lint, test-and-build) to be green before a merge.
+# Reused by the release workflow (task 10) through workflow_call. No secret is used in this file.
+name: CI
+
+on:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  # A new push to the same pull request cancels the older, now outdated run
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the lint tools (detect-secrets is not on conda-forge)
+        run: pip install flake8==7.5.0 detect-secrets==1.5.0 # same flake8 as the bike-demand environment
+
+      - name: flake8, team rule (complexity at most 10)
+        run: flake8 --max-complexity 10 src tests
+
+      - name: flake8, the grader's command
+        run: flake8 --isolated --max-line-length=120 --extend-ignore=E203 src tests
+
+      - name: detect-secrets, fail on any finding not audited as false positive in .secrets.baseline
+        # scan --baseline rescans every tracked file with the baseline's settings and adds new findings
+        # without a label; the check below fails on any finding not labelled is_secret: false
+        run: |
+          detect-secrets scan --baseline .secrets.baseline
+          python - <<'EOF'
+          import json
+          import sys
+
+          results = json.load(open(".secrets.baseline"))["results"]
+          new = [
+              f"{path}:{item['line_number']} {item['type']}"
+              for path, items in results.items()
+              for item in items
+              if item.get("is_secret") is not False
+          ]
+          if new:
+              print("Possible secrets not audited in .secrets.baseline (README, Continuous integration):")
+              print("\n".join(new))
+              sys.exit(1)
+          print(f"No new secrets ({sum(len(items) for items in results.values())} audited false positives)")
+          EOF
+
+  test-and-build:
+    name: test-and-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash -el {0} # login shell, so the conda environment is active in every step
+    env:
+      WANDB_MODE: disabled # CI never uploads to W&B; the tests mock wandb anyway
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Create the bike-demand environment from environment.yml
+        uses: conda-incubator/setup-miniconda@v3
+        with:
+          miniforge-version: latest
+          environment-file: environment.yml
+          activate-environment: bike-demand
+          conda-remove-defaults: true
+
+      - name: Show the environment
+        run: |
+          python --version
+          conda list | grep -E "^(pandas|scikit-learn|pytest|flake8) "
+
+      - name: Tests with branch coverage (course floor 90 %, team target 95 %)
+        run: pytest --cov=src --cov-branch --cov-report=term-missing --cov-fail-under=90
