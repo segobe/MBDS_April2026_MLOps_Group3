@@ -507,6 +507,10 @@ Every file in the repository and who owns it (`TEAM_BRIEF.md`, Owners). Generate
 
 One entry per release tag. Each entry names the model version it ships.
 
+### [1.0.2] - 2026-12-02
+- Releases table: release `v1.0.1` and the rollback drill (rollback to `v1.0.0`, then roll forward to `v1.0.1`), with date, reason and the commit `/health` reported each time
+- Model unchanged: `bike_demand_model:v0`
+
 ### [1.0.1] - 2026-12-02
 - Release notes: live links to the Render API, the ghcr.io image and the W&B project; the model card names the production model; changelog and releases table; note on re-running a failed `publish-image` job
 - Model unchanged: `bike_demand_model:v0`
@@ -523,3 +527,7 @@ Every release is published from `main`; a release deploys its image to Render. A
 | Tag | Date | Model version (`prod`) | Note |
 | --- | --- | --- | --- |
 | `v1.0.0` | 2026-12-02 | `bike_demand_model:v0` | First release; the first deploy stopped as planned until the Render service existed, then the re-run deployed it (live smoke test passed) |
+| `v1.0.1` | 2026-12-02 | `bike_demand_model:v0` | Release notes and live links; the release workflow deployed it without manual steps; `/health` reported commit `a59c3d4` |
+| `v1.0.0` (rollback) | 2026-12-02 | `bike_demand_model:v0` | **Rollback drill.** Reason: prove an earlier release can be restored in minutes. Actions > "CD - Deploy to Render" > Run workflow with tag `v1.0.0`: the guard passed, CI and the image build were skipped, Render redeployed the existing image `:1.0.0`; `/health` reported commit `846a95d` |
+| `v1.0.1` (roll forward) | 2026-12-02 | `bike_demand_model:v0` | Roll forward after the drill: Run workflow with tag `v1.0.1`; `/health` reported commit `a59c3d4` again. `prod` stayed on `v0` throughout, since both releases ship the same model |
+| `v1.0.2` | 2026-12-02 | `bike_demand_model:v0` | Records the rollback drill in this table; model unchanged |
