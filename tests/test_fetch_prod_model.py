@@ -79,7 +79,7 @@ def test_integration_main_prints_version_and_writes_output(
     """main() returns 0, prints MODEL_VERSION=v5 and writes it to $GITHUB_OUTPUT."""
     output = tmp_path / "github_output"
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
-    assert fetch_prod_model.main(["--output", str(tmp_path / "model.joblib")]) == 0
+    assert fetch_prod_model.main(["--output", str(tmp_path / "model.joblib"), "--env", str(tmp_path / ".env")]) == 0
     assert "MODEL_VERSION=v5" in capsys.readouterr().out
     assert output.read_text(encoding="utf-8") == "MODEL_VERSION=v5\n"
 
@@ -93,11 +93,11 @@ def test_integration_main_registry_error_exits_1(
 ) -> None:
     """A missing prod alias or model file makes main() return 1 and print the reason, so the release stops."""
     monkeypatch.setattr(registry, "download_prod_model", partial(_raise, error))
-    assert fetch_prod_model.main(["--output", str(tmp_path / "model.joblib")]) == 1
+    assert fetch_prod_model.main(["--output", str(tmp_path / "model.joblib"), "--env", str(tmp_path / ".env")]) == 1
     assert "FAILED" in capsys.readouterr().err
 
 
 def test_integration_main_missing_config_exits_1(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """A config path that does not exist fails cleanly with exit code 1 and names the file."""
-    assert fetch_prod_model.main(["--config", str(tmp_path / "missing.yaml")]) == 1
+    assert fetch_prod_model.main(["--config", str(tmp_path / "missing.yaml"), "--env", str(tmp_path / ".env")]) == 1
     assert "missing.yaml" in capsys.readouterr().err
