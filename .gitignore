@@ -20,6 +20,7 @@ venv/
 .pytest-tmp/
 .mypy_cache/
 .coverage
+coverage.xml
 htmlcov/
 
 # OS and IDE

@@ -1,7 +1,10 @@
 # .github/workflows/ci.yml: checks every pull request into dev and main, and every push to main
-# Part A (task 09): lint + secret scan, and the test suite with branch coverage.
+# lint: flake8 (both commands) and the secret scan.
+# test-and-build (task 09 part B): exact environment from conda-lock.yml, data from Backblaze B2 (dvc pull),
+#   the full pipeline with the enforced gate (dvc repro), tests with branch coverage, artifact, Docker build.
 # Branch protection on dev and main requires both jobs (lint, test-and-build) to be green before a merge.
-# Reused by the release workflow (task 10) through workflow_call. No secret is used in this file.
+# Reused by the release workflow (task 10) through workflow_call.
+# Secrets: only the read-only B2 key (B2_KEY_ID, B2_APPLICATION_KEY), read from GitHub Secrets, never written here.
 name: CI
 
 on:
@@ -68,28 +71,108 @@ jobs:
   test-and-build:
     name: test-and-build
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
-        shell: bash -el {0} # login shell, so the conda environment is active in every step
+        shell: bash -el {0} # login shell, so the micromamba environment is active in every step
     env:
       WANDB_MODE: disabled # CI never uploads to W&B; the tests mock wandb anyway
     steps:
       - name: Check out the code
         uses: actions/checkout@v4
 
-      - name: Create the bike-demand environment from environment.yml
-        uses: conda-incubator/setup-miniconda@v3
+      # 1. Exact versions: the same linux-64 lock the Docker image uses (task 08), packages cached between runs
+      - name: Install the exact environment from conda-lock.yml
+        uses: mamba-org/setup-micromamba@v2
         with:
-          miniforge-version: latest
-          environment-file: environment.yml
-          activate-environment: bike-demand
-          conda-remove-defaults: true
+          environment-file: conda-lock.yml
+          environment-name: bike-demand
+          cache-downloads: true
+          cache-environment: true
 
       - name: Show the environment
         run: |
           python --version
-          conda list | grep -E "^(pandas|scikit-learn|pytest|flake8) "
+          micromamba list | grep -E "^\s*(pandas|scikit-learn|dvc|dvc-s3|pytest) " || true
 
+      # 2. Data: the version recorded in the .dvc pointers, read-only key from GitHub Secrets
+      - name: Check that the read-only B2 key is available
+        env:
+          B2_KEY_ID: ${{ secrets.B2_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+        run: |
+          if [ -z "$B2_KEY_ID" ] || [ -z "$B2_APPLICATION_KEY" ]; then
+            echo "::error::GitHub Secrets B2_KEY_ID and B2_APPLICATION_KEY are missing (README, Continuous integration)."
+            exit 1
+          fi
+
+      - name: Pull the data version recorded in Git (Backblaze B2)
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.B2_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+        run: dvc pull
+
+      # dvc.lock must record the code, config.yaml and data of this commit (rule 7: a stale lock scores 0)
+      - name: Check that dvc.lock matches the code, config and data
+        run: |
+          dvc status --json > "$RUNNER_TEMP/dvc-status.json"
+          python - <<'EOF'
+          import json
+          import os
+          import sys
+
+          status = json.load(open(os.path.join(os.environ["RUNNER_TEMP"], "dvc-status.json")))
+          stale = {
+              stage: changes["changed deps"]
+              for stage, entries in status.items()
+              for changes in entries
+              if isinstance(changes, dict) and "changed deps" in changes
+          }
+          if stale:
+              print("dvc.lock is stale: run dvc repro locally and commit dvc.lock. Changed inputs:", stale)
+              sys.exit(1)
+          print("dvc.lock matches the code, config.yaml and data")
+          EOF
+
+      # 3. The full pipeline with the enforced gate: a failed gate raises, saves no model and stops CI here
+      - name: Run the pipeline with the quality gate (dvc repro)
+        run: dvc repro
+
+      # 4. Gate result on the run's summary page, also when the gate failed
+      - name: Write the gate result to the run summary
+        if: always()
+        run: |
+          {
+            echo "## Quality gate"
+            if grep -q "Quality gate" logs/pipeline.log 2>/dev/null; then
+              grep "Quality gate" logs/pipeline.log | tail -1 | sed -E 's/^.*(Quality gate.*)$/\1/'
+            else
+              echo "The pipeline stopped before the gate: see the step 'Run the pipeline' and logs/pipeline.log."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # 5. Tests with branch coverage
       - name: Tests with branch coverage (course floor 90 %, team target 95 %)
-        run: pytest --cov=src --cov-branch --cov-report=term-missing --cov-fail-under=90
+        run: pytest --cov=src --cov-branch --cov-report=term-missing --cov-report=xml --cov-fail-under=90
+
+      # 6. Evidence for every run, named with the commit SHA, also on failure
+      - name: Upload the pipeline log, dvc.lock and coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-${{ github.sha }}
+          path: |
+            logs/pipeline.log
+            dvc.lock
+            coverage.xml
+          if-no-files-found: warn
+          retention-days: 30
+
+      # 7. The serving image must build (task 08); the model comes from the dvc repro step above
+      - name: Build the Docker image
+        shell: bash
+        run: |
+          docker build --platform linux/amd64 \
+            --build-arg GIT_COMMIT=${{ github.sha }} \
+            --build-arg MODEL_VERSION=ci-dummy \
+            -t bike-api:ci .
