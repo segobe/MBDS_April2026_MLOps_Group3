@@ -53,10 +53,13 @@ def test_unit_fetch_downloads_to_given_output(fake_registry: list, tmp_path: Pat
     assert fake_registry == [target] and target.read_bytes() == b"model"
 
 
-def test_unit_fetch_default_output_is_paths_model(fake_registry: list, tmp_path: Path) -> None:
-    """Without --output, the model goes to config.yaml: paths.model under the repository root."""
+def test_unit_fetch_default_output_is_paths_model(
+    fake_registry: list, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without --output, the model goes to config.yaml: paths.model under the repository root (here tmp_path)."""
+    monkeypatch.setattr(fetch_prod_model, "PROJECT_ROOT", tmp_path)
     fetch_prod_model.fetch_prod_model(REPO_CONFIG, None, tmp_path / ".env")
-    assert fake_registry == [fetch_prod_model.PROJECT_ROOT / "models" / "model.joblib"]
+    assert fake_registry == [tmp_path / "models" / "model.joblib"]
 
 
 def test_unit_write_github_output_appends_version(tmp_path: Path) -> None:
