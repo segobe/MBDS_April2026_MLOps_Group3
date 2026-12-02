@@ -51,27 +51,25 @@ jobs:
       - name: flake8, the grader's command
         run: flake8 --isolated --max-line-length=120 --extend-ignore=E203 src tests
 
-      - name: detect-secrets, fail on any finding not audited as false positive in .secrets.baseline
-        # scan --baseline rescans every tracked file with the baseline's settings and adds new findings
-        # without a label; the check below fails on any finding not labelled is_secret: false
+      - name: detect-secrets, fail on any finding outside the hash-only files
+        # Excluded by name, nothing else: conda-lock.yml, dvc.lock and data/*.dvc hold package and data hashes,
+        # the notebooks hold plot images (base64). Every other tracked file must have zero findings. No baseline
+        # file: a baseline stores hashed findings itself, which a plain scan of the repository flags again.
         run: |
-          detect-secrets scan --baseline .secrets.baseline
+          detect-secrets scan --exclude-files '^(conda-lock\.yml|dvc\.lock|data/.*\.dvc|notebooks/.*\.ipynb)$' \
+            > "$RUNNER_TEMP/secrets.json"
           python - <<'EOF'
           import json
+          import os
           import sys
 
-          results = json.load(open(".secrets.baseline"))["results"]
-          new = [
-              f"{path}:{item['line_number']} {item['type']}"
-              for path, items in results.items()
-              for item in items
-              if item.get("is_secret") is not False
-          ]
-          if new:
-              print("Possible secrets not audited in .secrets.baseline (README, Continuous integration):")
-              print("\n".join(new))
+          results = json.load(open(os.path.join(os.environ["RUNNER_TEMP"], "secrets.json")))["results"]
+          found = [f"{path}:{item['line_number']} {item['type']}" for path, items in results.items() for item in items]
+          if found:
+              print("Possible secrets found (README, Continuous integration). Remove the value and rotate the key:")
+              print("\n".join(found))
               sys.exit(1)
-          print(f"No new secrets ({sum(len(items) for items in results.values())} audited false positives)")
+          print("No secrets found outside the hash-only files")
           EOF
 
   test-and-build:

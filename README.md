@@ -333,7 +333,7 @@ conda-lock -f environment.yml -p linux-64 --check-input-hash   # says the lock i
 | Job, step | What it checks | Fails when |
 | --- | --- | --- |
 | `lint`: flake8 | `flake8 --max-complexity 10 src tests` and the grader's `flake8 --isolated --max-line-length=120 --extend-ignore=E203 src tests` | Any flake8 message |
-| `lint`: secrets | `detect-secrets` (1.5.0) rescans every tracked file against `.secrets.baseline` | Any finding not audited as a false positive |
+| `lint`: secrets | `detect-secrets` (1.5.0) scans every tracked file except the hash-only files (`conda-lock.yml`, `dvc.lock`, `data/*.dvc`) and the notebooks (plot images) | Any finding |
 | `test-and-build` 1 | Installs the exact linux-64 versions from `conda-lock.yml` (the same lock as the Docker image), packages cached between runs | The lock cannot be installed |
 | `test-and-build` 2 | `dvc pull` downloads the data version named by the `.dvc` pointers from the B2 bucket; then `dvc status` checks that `dvc.lock` records this commit's code, `config.yaml` and data | Missing key or data; **stale `dvc.lock`** (run `dvc repro` locally and commit `dvc.lock`) |
 | `test-and-build` 3 | `dvc repro`: the full pipeline with the enforced quality gate | The gate is not met (no model is saved) or any pipeline error |
@@ -348,15 +348,12 @@ The `dvc.lock` check compares inputs only (code, settings, data). Outputs are re
 
 **Read a failed run.** On the pull request, **Details** next to the red check opens the run; the red step shows the command and its output, the **Summary** page shows the gate result, and the artifact `ci-<commit SHA>` at the bottom of the Summary page holds `logs/pipeline.log`, `dvc.lock` and the coverage report. Run the same command locally (section 2, Test and Run) to reproduce it before pushing a fix.
 
-**Secret scan baseline.** `.secrets.baseline` lists the findings audited by hand as false positives: the PNG plot images embedded in the notebooks. Generated checksum files (`conda-lock.yml`, `dvc.lock`, `data/*.dvc`) are excluded from the scan. If the scan flags a new line:
-- A real key: remove it, rotate the key, tell the admin. Never add it to the baseline.
-- A false positive (for example a new notebook plot): refresh the baseline in a throwaway environment and label it, so your `bike-demand` environment stays as `environment.yml` defines it:
-  ```bash
-  python -m venv /tmp/ds && /tmp/ds/bin/pip install detect-secrets==1.5.0
-  /tmp/ds/bin/detect-secrets scan --baseline .secrets.baseline
-  /tmp/ds/bin/detect-secrets audit .secrets.baseline   # answer "n" (not a secret) for each false positive
-  ```
-  Commit the updated `.secrets.baseline`; the reviewer checks every new entry.
+**Secret scan.** The scan skips only the files that hold hashes by design (`conda-lock.yml`, `dvc.lock`, `data/*.dvc`) and the notebooks, whose plot images are long base64 strings; every other tracked file must have zero findings. There is no baseline file on purpose: a baseline stores hashed findings itself, which a plain `detect-secrets scan` of the repository flags again. Check locally before pushing, in a throwaway environment so `bike-demand` stays as `environment.yml` defines it:
+```bash
+python -m venv /tmp/ds && /tmp/ds/bin/pip install detect-secrets==1.5.0
+/tmp/ds/bin/detect-secrets scan --exclude-files '^(conda-lock\.yml|dvc\.lock|data/.*\.dvc|notebooks/.*\.ipynb)$'
+```
+The `results` must be empty. A real key found: remove it, rotate the key, tell the admin. Never paste a key into a notebook either: the notebooks are skipped by the scan, so reviewers check them by eye.
 
 ### Continuous deployment and releases
 A person makes two decisions; GitHub Actions does the rest the same way every time.
@@ -447,7 +444,6 @@ Every file in the repository and who owns it (`TEAM_BRIEF.md`, Owners). Generate
 │       ├── ci.yml                       # every PR: lint, secret scan; locked env, dvc pull, dvc repro + gate, tests, Docker build   Sebastiano Cuniberti
 │       ├── deploy.yml                   # published release: guard, ci, image with the prod model + smoke test, Render deploy; rollback by tag   Sebastian Gollhofer
 │       └── release-guard.yml            # a release tag must be vX.Y.Z and on main                            Sebastian Gollhofer
-├── .secrets.baseline                    # detect-secrets: findings audited as false positives (notebook images)   Sebastiano Cuniberti
 ├── config.yaml                          # every non-secret setting: paths, split, cutoff, features, model, gate, W&B, API   Sebastian Gollhofer
 ├── .env.example                         # names of the secrets and switches, never values (copy to .env)      Ahsan Shaik
 ├── environment.yml                      # dependencies, Python 3.12 pinned                                     Sebastian Gollhofer
