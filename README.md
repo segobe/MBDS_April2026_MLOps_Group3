@@ -202,7 +202,7 @@ Git keeps the code and two small pointer files; the CSVs themselves live on the 
 | Sensitivity at `under_weight` 1.5 and 3 | 0.823 and 0.781: the decision does not change | `notebooks/gate_improvement.ipynb` |
 | Test split, scored once after the choice | ratio 0.713 (75.7 vs 106.2 rentals per hour, October to December 2012) | `notebooks/gate_improvement.ipynb` |
 | Training time and time to forecast one day | 2.4 s training; the whole run, including the 24-hour forecast, about 7 s | `main` log |
-| Size of the system: modules, tests, branch coverage | 11 modules, 142 tests, 99 % | pytest output |
+| Size of the system: modules, tests, branch coverage | 11 modules, 153 tests, 99 % | pytest output |
 
 How the ratio got below the gate, all chosen on the validation split:
 
@@ -214,7 +214,7 @@ How the ratio got below the gate, all chosen on the validation split:
 
 Neither change works alone: the new features with the old trees give 0.933, the small trees without the new features 0.99 to 1.04. `max_iter` 600 sits in the middle of a plateau (0.80 to 0.81 from 500 to 1000 iterations), so the result does not depend on one lucky setting. 2-week versions of the features stay at 0.85 to 0.88, so the 4-week history is needed. The test split was scored only once, in the notebook, for the configuration already chosen, and was never used for choices.
 
-**Value, cost and complexity.** The model now passes the gate: it beats same hour last week by 20 % on validation and by 29 % on the test period, scored once. The safety net makes that number trustworthy: every run validates the data, inserts and flags missing hours, enforces the 17:00 cutoff (a leakage test proves no feature, including the three new ones, reads later data), and reports the gate on hours the model never saw. The cost is small: a full run takes about 7 seconds, far inside the 18:00 to 18:30 window, so the EUR 20 to 100 per month infrastructure estimate is generous. The complexity is the real price: eleven modules, 142 tests and the team rules to maintain, against one notebook. The gate is enforced (a failed gate saves no model); the complexity pays off fully once the release path is built on top of it.
+**Value, cost and complexity.** The model now passes the gate: it beats same hour last week by 20 % on validation and by 29 % on the test period, scored once. The safety net makes that number trustworthy: every run validates the data, inserts and flags missing hours, enforces the 17:00 cutoff (a leakage test proves no feature, including the three new ones, reads later data), and reports the gate on hours the model never saw. The cost is small: a full run takes about 7 seconds, far inside the 18:00 to 18:30 window, so the EUR 20 to 100 per month infrastructure estimate is generous. The complexity is the real price: eleven modules, 153 tests and the team rules to maintain, against one notebook. The gate is enforced (a failed gate saves no model); the complexity pays off fully once the release path is built on top of it.
 
 ### README agrees with the settings
 | Item | README | Setting (`config.yaml`) | Agrees |
