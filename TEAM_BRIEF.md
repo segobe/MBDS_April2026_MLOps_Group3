@@ -50,14 +50,14 @@ Decisions (phase 2): settings -> config.yaml (done in task 02: the former SETTIN
 Decisions (phase 2): logging -> one logger per module; src/logger.py configures console and logs/pipeline.log once, called from main.py and api.py only
 Decisions (phase 2): merging -> "Create a merge commit" (no squash), so dev and main stay in step; dev and main protected: pull request required, required checks lint and test-and-build once CI exists
 Decisions (phase 2): coverage -> 95 % branch coverage locally and in CI review; CI floor 90 % (course gate)
-Decisions (phase 2): data -> DVC with a team DagsHub repo; hour.csv and the demo inference file are tracked by .dvc pointers, never committed; dvc repro runs python -m src.main
-Secrets map: WANDB_API_KEY -> .env, GitHub Secret, Render Environment | WANDB_ENTITY -> .env, GitHub Variable, Render Environment | DAGSHUB_TOKEN -> .dvc/config.local, GitHub Secret | DAGSHUB_USER -> .dvc/config.local, GitHub Variable | RENDER_DEPLOY_HOOK_URL -> GitHub Secret | RENDER_SERVICE_URL -> GitHub Variable
-Accounts (admin sets up, members invited): GitHub repo segobe/MBDS_April2026_MLOps_Group3, DagsHub repo and W&B team (to create), Render service and GHCR image (at the first release); everything public by the deadline
+Decisions (phase 2): data -> DVC with a Backblaze B2 bucket as remote (DagsHub closed registration; Ivan's decision): bucket mlops-group-3, folder dvcstore, S3 endpoint in .dvc/config, dvc-s3 plugin; hour.csv and the demo inference file are tracked by .dvc pointers, never committed; dvc repro runs python -m src.main
+Secrets map: WANDB_API_KEY -> .env, GitHub Secret, Render Environment | WANDB_ENTITY -> .env, GitHub Variable, Render Environment | B2 read-only key -> each member's .dvc/config.local, GitHub Secrets B2_KEY_ID and B2_APPLICATION_KEY (CI) | B2 read-write key -> data owner's .dvc/config.local only | RENDER_DEPLOY_HOOK_URL -> GitHub Secret | RENDER_SERVICE_URL -> GitHub Variable
+Accounts (admin sets up, members invited): GitHub repo segobe/MBDS_April2026_MLOps_Group3 (public); Backblaze B2 bucket mlops-group-3 (private: the raw data is the public UCI file, so dvc.lock stays reproducible without our keys); W&B team segobe-ie-university, project bike-demand-forecast (public; web address https://forge.coreweave.com/wandb/segobe-ie-university/bike-demand-forecast); Render service and GHCR image (at the first release); everything the grader opens is public by the deadline
 Upgrade order (task file numbers): 02 config and logging (done) -> 09 part A basic CI, 03 model and gate, 04 validate hardening, 05 DVC and 06 tracking modules (all start after 02, in parallel) -> 06 wiring into main.py after 03 part B -> 07 API after 06 -> 08 Docker after 07 -> 09 part B full CI after 03 part B, 05 and 08 -> 10 release and deploy -> 11 README, model card and video
 Owners (phase 2): 02 config and logging -> Sebastian Gollhofer, branch feature/config-logging, reviewer Sebastiano Cuniberti
 Owners (phase 2): 03 model and gate -> Daniel Rodriguez, branches feature/model-improvement then feature/model-gate, reviewer Ahsan Shaik
 Owners (phase 2): 04 validate hardening -> Daniella Jimenez, branch feature/validate-types, reviewer Daniel Rodriguez
-Owners (phase 2): 05 DVC and DagsHub -> Sebastiano Cuniberti, branch feature/dvc, reviewer Daniella Jimenez
+Owners (phase 2): 05 DVC and Backblaze B2 -> Sebastiano Cuniberti, branches feature/dvc then feature/dvc-b2, reviewer Daniella Jimenez
 Owners (phase 2): 06 tracking and registry -> Ahsan Shaik, branch feature/tracking, reviewer Daniel Rodriguez
 Owners (phase 2): 07 API -> Daniella Jimenez, branch feature/api, reviewer Ahsan Shaik
 Owners (phase 2): 08 Docker and lock file -> Ahsan Shaik, branch feature/docker, reviewer Daniella Jimenez
