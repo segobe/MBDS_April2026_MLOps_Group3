@@ -105,6 +105,18 @@ quality_gate:
   comparison: "<="
   threshold: 0.85
 
-# Filled by later upgrades (TEAM_BRIEF.md, Phase 2); empty until then
-wandb: {} # task 06 (tracking and registry): project name and run settings, never the API key
-api: {} # task 07 (serving): for example log_batch_size
+wandb:
+  # Task 06: experiment tracking and model registry (src/tracking.py writes, src/registry.py reads)
+  # Key and team only from the environment: WANDB_API_KEY, WANDB_ENTITY, WANDB_MODE (online, offline, disabled)
+  enabled: true # false, WANDB_MODE=disabled or no WANDB_API_KEY: the pipeline runs without tracking
+  project: "bike-demand-forecast"
+  name: null # null: W&B picks a run name
+  group: "nightly-training"
+  tags: ["hgb-quantile", "cutoff-17"]
+  model_artifact_name: "bike_demand_model"
+  model_alias: "prod" # moved by a person in the W&B interface, never by code; WANDB_MODEL_ALIAS overrides it
+
+api:
+  # Task 07: serving (src/api.py); the model source is an environment variable (MODEL_SOURCE), not a setting
+  log_batch_size: 50 # prediction rows sent to W&B together (src/tracking.py: log_prediction_batch)
+  max_request_days: 60 # a request needs 30 days; more than this is refused (missing hours are filled in)

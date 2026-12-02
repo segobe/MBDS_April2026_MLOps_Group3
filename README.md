@@ -132,7 +132,7 @@ Limitation: training data covers 2011 to 2012, so recent operational data is nee
    Only if you change the demo date: the demo file is built from `hour.csv` by `python scripts/make_demo_inference.py --date 2012-12-20 --history-days 29` (the defaults). There is no real "tomorrow" in a fixed 2012 dataset, so the script keeps the 29 days before the date (history up to 16:00 the day before; the 4-week features need it) plus that day's 24 hours with the demand removed. Then run `dvc add data/inference/inference_input.csv` and `dvc push`, and commit the new `.dvc` pointer with `dvc.lock`.
    **TEMP: demo only.** These rows may have appeared in training, so the forecast is a demonstration of the pipeline, never out-of-sample evidence.
 
-6. Optional, only needed once tracking is added: copy `.env.example` to `.env` and fill in your own keys. `.env` stays on your laptop (`.gitignore`); without it the pipeline still runs.
+6. Optional, for experiment tracking: copy `.env.example` to `.env` and fill in your own W&B key and the team entity (see [Experiment tracking and model registry](#experiment-tracking-and-model-registry)). `.env` stays on your laptop (`.gitignore`); without it the pipeline still runs, untracked.
 
 Data, models, reports, logs, `.env` and `.dvc/config.local` are never committed (`.gitignore`); Git holds only the small `.dvc` pointers.
 
@@ -156,13 +156,13 @@ One command trains, checks the quality gate and forecasts tomorrow: `dvc repro` 
 | `models/model.joblib` | The fitted pipeline (feature recipe + model), reused for the forecast |
 | `reports/predictions.csv` | Tomorrow's forecast: `ts` (hour) and `prediction` (rentals), 24 rows |
 
-Every run also writes its log to `logs/pipeline.log` (console and file, same lines); the log states whether the quality gate is met. If it is not, the run stops with an error before saving: no new model and no new forecast are written (files from an earlier run stay as they were), `dvc repro` fails too and `dvc.lock` is not updated. Always start the pipeline from the terminal, not the VS Code Run button. Every setting (paths, cutoff, split, model, gate, log level) lives in `config.yaml`; change values there only, never in the code.
+Every run also writes its log to `logs/pipeline.log` (console and file, same lines); the log states whether the quality gate is met. If it is not, the run stops with an error before saving: no new model and no new forecast are written (files from an earlier run stay as they were), `dvc repro` fails too and `dvc.lock` is not updated. After a met gate the test split is scored once and logged as a report (never used for choices). With a W&B key set, the same run is also recorded in W&B (section [Experiment tracking and model registry](#experiment-tracking-and-model-registry)). Always start the pipeline from the terminal, not the VS Code Run button. Every setting (paths, cutoff, split, model, gate, log level) lives in `config.yaml`; change values there only, never in the code.
 
 ### Configuration and secrets
 | Place | Holds | In Git? |
 | --- | --- | --- |
 | `config.yaml` | Every non-secret setting: paths, target, split, cutoff, features, model, metric, gate, log level | Yes |
-| `.env` (from `.env.example`) | Your own keys on your laptop, for example the W&B key once tracking exists | No |
+| `.env` (from `.env.example`) | Your own keys on your laptop: `WANDB_API_KEY`, `WANDB_ENTITY`, `WANDB_MODE`, `MODEL_SOURCE`, `WANDB_MODEL_ALIAS` | No |
 | `.dvc/config.local` (from `.dvc/config.local.example`) | Your DagsHub username and token for `dvc pull` and `dvc push` | No |
 | GitHub Secrets and Variables | Keys and names for CI and the release workflow | No |
 | Render Environment | Keys the live API needs (prediction logs) | No |
@@ -187,6 +187,124 @@ Git keeps the code and two small pointer files; the CSVs themselves live on the 
 | New version of a CSV | `dvc add <file>`, `dvc repro`, `dvc push`, commit the `.dvc` pointer and `dvc.lock` |
 | Nothing (check only) | `dvc status` prints `Data and pipelines are up to date` |
 
+### Experiment tracking and model registry
+Weights & Biases (W&B) records every training run and keeps the models that passed the gate as versions of one artifact. `src/main.py` owns the run; only `src/tracking.py` (writes) and `src/registry.py` (reads) import `wandb`.
+
+**Switch it on or off.** In `.env`: `WANDB_API_KEY` (your key from wandb.ai/authorize), `WANDB_ENTITY` (the team) and `WANDB_MODE`:
+
+| `WANDB_MODE` | What happens |
+| --- | --- |
+| `online` (or empty) with a key | The run is sent to the project `bike-demand-forecast` (`config.yaml`: `wandb`) |
+| `offline` | The run is stored locally in `wandb/` (ignored by Git); upload later with `wandb sync wandb/offline-run-*` |
+| `disabled`, or no key | No tracking at all; the pipeline, the tests and the API behave exactly as without W&B |
+
+`wandb.enabled: false` in `config.yaml` also switches it off. The tests always run with `WANDB_MODE=disabled` and a fake `wandb`, so they never need a key or the network.
+
+**What a run records** (evidence first, gate second, artifact last):
+
+| Step | Recorded in W&B |
+| --- | --- |
+| Start | The whole `config.yaml` as the run config, plus `lineage`: `git_commit` (`git rev-parse HEAD`) and `data_md5` (from `data/raw/hour.csv.dvc`); both `unknown` if not available |
+| Validation | `validation/weighted_mae`, `validation/baseline_weighted_mae`, `validation/weighted_mae_ratio` and the other `evaluate_model` metrics, logged **before** the gate, so a failed run still shows why |
+| Gate not met | The run is finished as **failed** (exit code 1); no model is saved and nothing is registered |
+| Gate met | `models/model.joblib` is saved, the test split is scored once (`test/...` metrics, a report, never used for choices) and the model is logged as a new version (`v0`, `v1`, ...) of the artifact `bike_demand_model` |
+| Any other error | The run is finished as failed and the error is raised unchanged |
+
+Metadata on each model version (the lineage fields): `git_commit`, `data_md5`, `model_class`, `sklearn_version`, every `validation_...` and `test_...` metric.
+
+**Compare runs.** W&B project `bike-demand-forecast` > **Runs** (table view) > add the columns `validation/weighted_mae_ratio` and `lineage.git_commit`, sort by `validation/weighted_mae_ratio` (lower is better; the gate is 0.85). Failed runs are marked as failed. Choose on validation only, never on `test/...`.
+
+**Move `prod` (a person does it, code never does):**
+1. W&B project > **Artifacts** > `model` > `bike_demand_model`.
+2. Pick the version whose run has the best `validation/weighted_mae_ratio` (the version page links to its run).
+3. On the version page, **Aliases** > add `prod`. W&B moves the alias off the previous version, so exactly one version carries `prod`.
+4. Roll back: give `prod` back to the previous version the same way. The API reads the alias, not a version number.
+
+**Read `prod`.** `src/registry.py`: `download_prod_model(cfg, destination)` resolves `prod` (or `WANDB_MODEL_ALIAS`) to a version such as `v7`, downloads `model.joblib` and returns the version; `load_prod_model(cfg)` also loads it (the API with `MODEL_SOURCE=wandb`, task 07). Without a key, or if no version carries the alias, it stops with an error naming the project, the artifact and the alias.
+
+**Trace a live prediction.** Prediction batches (`api.log_batch_size` rows, `log_prediction_batch`) are sent as `inference` runs in the same project. From a model version: its run > **Overview** > config `lineage.git_commit` (the code on GitHub) and `lineage.data_md5` (compare with `md5` in `data/raw/hour.csv.dvc`).
+
+### Serving with FastAPI
+`src/api.py` gives the same forecast as the nightly batch, on request. It checks the request, then calls the function the pipeline also uses (`forecast_from_raw` in `src/infer.py`: clean, validate, keep the hours with empty demand, predict). It never changes the model.
+
+**Run it locally** (repo root, `bike-demand` active, after `python -m src.main` has saved a model):
+```bash
+uvicorn src.api:app --reload
+```
+Open http://127.0.0.1:8000/docs to try it in the browser, or post the sample from a second terminal (in PowerShell write `curl.exe`):
+```bash
+curl -X POST http://127.0.0.1:8000/predict -H "Content-Type: application/json" -d "@scripts/sample_request.json"
+```
+
+| Address | Answer |
+| --- | --- |
+| `GET /health` | 200 with `status`, `model_version` and `git_commit`; 503 if no model is loaded (the log says why) |
+| `POST /predict` | 200 with one forecast per hour with empty demand; 422 for bad input; 503 if no model is loaded |
+| `GET /docs` | FastAPI's built-in page, the only user interface |
+
+**Request.** Raw hourly rows in the `hour.csv` layout: 29 days of history up to 16:00 on D - 1, plus the 24 hours of day D with `casual`, `registered` and `cnt` set to `null`. Every field must be present. Three rows of `scripts/sample_request.json` (first hour of history, last known hour, last hour to forecast):
+```json
+{"records": [
+{"instant": 16399, "dteday": "2012-11-21", "season": 4, "yr": 1, "mnth": 11, "hr": 0, "holiday": 0, "weekday": 3, "workingday": 1, "weathersit": 1, "temp": 0.34, "atemp": 0.3636, "hum": 0.81, "windspeed": 0.0, "casual": 1, "registered": 25, "cnt": 26},
+{"instant": 17086, "dteday": "2012-12-19", "season": 4, "yr": 1, "mnth": 12, "hr": 16, "holiday": 0, "weekday": 3, "workingday": 1, "weathersit": 1, "temp": 0.42, "atemp": 0.4242, "hum": 0.5, "windspeed": 0.3582, "casual": 37, "registered": 297, "cnt": 334},
+{"instant": 17117, "dteday": "2012-12-20", "season": 4, "yr": 1, "mnth": 12, "hr": 23, "holiday": 0, "weekday": 4, "workingday": 1, "weathersit": 3, "temp": 0.4, "atemp": 0.4091, "hum": 0.82, "windspeed": 0.2985, "casual": null, "registered": null, "cnt": null}
+]}
+```
+**The sample is demo only: its rows may have appeared in training.** It holds the same 712 rows as the demo inference file (section 2, Setup), so its forecast shows that the service works, not how accurate it is.
+
+With less history the service still answers, like the pipeline, but the forecast is worse and the log has a warning.
+
+**Response** (24 forecasts in time order, shortened):
+```json
+{"forecasts": [{"ts": "2012-12-20T00:00:00", "prediction": 35.69}, {"ts": "2012-12-20T01:00:00", "prediction": 17.95}], "model_version": "local", "n_forecasts": 24}
+```
+
+**Bad input is always a 422 that says what is wrong:**
+
+| Case | Example | `detail` |
+| --- | --- | --- |
+| Unknown field | `"humidity": 0.5` | `Extra inputs are not permitted`, with the row and field |
+| Missing field | no `hr` | `Field required` |
+| Wrong type | `"hr": "ten"` (also `"10"`: numbers are never read from text) | `Input should be a valid integer` |
+| Out of range | `"hr": 24` | `Input should be less than or equal to 23` |
+
+Rows with a correct layout but unusable data (a duplicate hour, no hour with empty demand, more than `api.max_request_days` days) are a 422 with the pipeline's own message.
+
+**Which model is served.** `MODEL_SOURCE` in `.env` or the environment: `local` (default) loads `models/model.joblib` and reports version `local` (in the Docker image: the `MODEL_VERSION` it was built with); `wandb` downloads the version aliased `prod` and reports it, for example `v7`. The model is loaded once at start-up, so restart the service after moving `prod`. `GIT_COMMIT` (set by the Docker image) appears in `/health`.
+
+**Logging and monitoring.** Every request is one log line with method, path, status, latency and correlation ID. Send your own ID in the `x-correlation-id` header, or the service makes one; it comes back in the same header. After the response is sent, the predictions (`ts`, `prediction`, `model_version`, `correlation_id`) go to W&B in batches of at least `api.log_batch_size` rows. With tracking off nothing is sent and the service works the same.
+
+### Docker
+The serving image runs the same API in a container, the way Render runs it. It holds only what `/health` and `/predict` need.
+
+**Build and run** (repo root, Docker Desktop running, a model at `models/model.joblib` from `python -m src.main`):
+```bash
+docker build --platform linux/amd64 -t bike-api --build-arg GIT_COMMIT=$(git rev-parse HEAD) --build-arg MODEL_VERSION=v0 .
+docker run --rm --platform linux/amd64 -p 8000:8000 -e WANDB_MODE=disabled bike-api
+```
+Then, from a second terminal: `curl http://localhost:8000/health` and the `/predict` call from [Serving with FastAPI](#serving-with-fastapi) with `localhost` (or http://localhost:8000/docs). `MODEL_VERSION` is the W&B version of the model you bake in (`bike_demand_model:prod`); `/health` shows it together with `GIT_COMMIT`. Keys are never built into the image: pass them at run time, for example `--env-file .env` on your laptop or the Render Environment live.
+
+**Platform note.** Render and GitHub Actions run x86-64 (`linux/amd64`). On a Mac with an Apple chip, always build and run with `--platform linux/amd64`: Docker emulates it, so the build is slower, but the image is the one that will be deployed.
+
+**What the image contains and why:**
+
+| Part | Why |
+| --- | --- |
+| Builder stage `mambaorg/micromamba` | Installs the exact versions from `conda-lock.yml` (the same lock CI uses), so the image and CI never drift |
+| `scripts/prune_env.py` in the builder | Keeps only the serving packages (python, pandas, numpy, scikit-learn, joblib, pyyaml, python-dotenv, wandb, fastapi, uvicorn, pydantic) and their dependencies; pytest, flake8, dvc, matplotlib, Jupyter and conda-lock are removed, plus caches, headers and docs |
+| Runtime stage `debian:trixie-slim` | Only the pruned environment is copied over; no compilers, no package manager |
+| `config.yaml`, 10 modules of `src/`, `models/model.joblib` | What `src/api.py` imports, plus `features.py` (the saved pipeline refers to it). Not `main.py`, `train.py`, `evaluate.py`, `load_data.py`, tests, notebooks or data |
+| User `app` (not root) | Owns `/app`, where the API writes `logs/`, `wandb/` and (with `MODEL_SOURCE=wandb`) `models/` |
+| `HEALTHCHECK` on `/health`, `CMD uvicorn ... --port ${PORT:-8000}` | Docker and Render see whether a model is loaded; Render sets `PORT` |
+
+`.dockerignore` is an allow-list: `*` excludes everything, then only the files above are let back in, so `.env`, `.git`, `data/`, `notebooks/`, `tests/` and `logs/` never reach the build. To add a file to the image, add a `!` line there and a `COPY` line in the `Dockerfile`.
+
+**Locked environment.** `conda-lock.yml` pins every package for Linux (CI and Docker); on your laptop keep using `environment.yml`. Whenever `environment.yml` changes, regenerate the lock in the same pull request, then check it:
+```bash
+conda-lock -f environment.yml -p linux-64
+conda-lock -f environment.yml -p linux-64 --check-input-hash   # says the lock is up to date
+```
+
 ### Team workflow
 1. Read `TEAM_BRIEF.md` (owners, branch names and shared decisions) and your task file (shared by the admin)
 2. Switch to `dev`, run `>Git: Pull`, then `>Git: Create Branch From...`, pick `dev`, and use your branch from the brief
@@ -202,7 +320,7 @@ Git keeps the code and two small pointer files; the CSVs themselves live on the 
 | Sensitivity at `under_weight` 1.5 and 3 | 0.823 and 0.781: the decision does not change | `notebooks/gate_improvement.ipynb` |
 | Test split, scored once after the choice | ratio 0.713 (75.7 vs 106.2 rentals per hour, October to December 2012) | `notebooks/gate_improvement.ipynb` |
 | Training time and time to forecast one day | 2.4 s training; the whole run, including the 24-hour forecast, about 7 s | `main` log |
-| Size of the system: modules, tests, branch coverage | 11 modules, 153 tests, 99 % | pytest output |
+| Size of the system: modules, tests, branch coverage | 14 modules, 261 tests, 99 % | pytest output |
 
 How the ratio got below the gate, all chosen on the validation split:
 
@@ -214,7 +332,7 @@ How the ratio got below the gate, all chosen on the validation split:
 
 Neither change works alone: the new features with the old trees give 0.933, the small trees without the new features 0.99 to 1.04. `max_iter` 600 sits in the middle of a plateau (0.80 to 0.81 from 500 to 1000 iterations), so the result does not depend on one lucky setting. 2-week versions of the features stay at 0.85 to 0.88, so the 4-week history is needed. The test split was scored only once, in the notebook, for the configuration already chosen, and was never used for choices.
 
-**Value, cost and complexity.** The model now passes the gate: it beats same hour last week by 20 % on validation and by 29 % on the test period, scored once. The safety net makes that number trustworthy: every run validates the data, inserts and flags missing hours, enforces the 17:00 cutoff (a leakage test proves no feature, including the three new ones, reads later data), and reports the gate on hours the model never saw. The cost is small: a full run takes about 7 seconds, far inside the 18:00 to 18:30 window, so the EUR 20 to 100 per month infrastructure estimate is generous. The complexity is the real price: eleven modules, 153 tests and the team rules to maintain, against one notebook. The gate is enforced (a failed gate saves no model); the complexity pays off fully once the release path is built on top of it.
+**Value, cost and complexity.** The model now passes the gate: it beats same hour last week by 20 % on validation and by 29 % on the test period, scored once. The safety net makes that number trustworthy: every run validates the data, inserts and flags missing hours, enforces the 17:00 cutoff (a leakage test proves no feature, including the three new ones, reads later data), and reports the gate on hours the model never saw. The cost is small: a full run takes about 7 seconds, far inside the 18:00 to 18:30 window, so the EUR 20 to 100 per month infrastructure estimate is generous. The complexity is the real price: fourteen modules, 261 tests and the team rules to maintain, against one notebook. The gate is enforced (a failed gate saves no model); the complexity pays off fully once the release path is built on top of it.
 
 ### README agrees with the settings
 | Item | README | Setting (`config.yaml`) | Agrees |
@@ -240,6 +358,9 @@ Current state after assignment 1. Phase 2 files (marked *planned*) are added by 
 ├── .env.example                        # names of secrets only, never values (copy to .env)
 ├── logs/pipeline.log                   # written by every run (ignored by Git)
 ├── environment.yml                     # dependencies, Python 3.12 pinned
+├── conda-lock.yml                      # exact linux-64 versions for CI and Docker (conda-lock -f environment.yml -p linux-64)
+├── Dockerfile                          # serving image: locked env pruned to serving packages, non-root, /health check
+├── .dockerignore                       # allow-list: only the files the image needs enter the build
 ├── .flake8 / pytest.ini                # quality tool settings (120 characters, tests in tests/)
 ├── dvc.yaml                            # one stage: dvc repro runs python -m src.main            Sebastiano Cuniberti
 ├── dvc.lock                            # fingerprints of code, config, data and outputs of the last run
@@ -251,8 +372,6 @@ Current state after assignment 1. Phase 2 files (marked *planned*) are added by 
 │   ├── raw/hour.csv.dvc                # pointer to UCI Bike Sharing hour.csv (dvc pull)
 │   ├── inference/inference_input.csv.dvc  # pointer to the TEMP demo file built from hour.csv
 │   └── processed/clean.csv             # written by the pipeline
-├── scripts/
-│   └── make_demo_inference.py          # builds the TEMP demo inference file (--date, --history-days)
 ├── models/model.joblib                 # written by the pipeline (ignored by Git)
 ├── reports/predictions.csv             # tomorrow's 24 forecasts (ignored by Git)
 ├── notebooks/
@@ -270,8 +389,15 @@ Current state after assignment 1. Phase 2 files (marked *planned*) are added by 
 │   ├── features.py      # unfitted feature recipe (calendar + past demand)          Daniel Rodriguez
 │   ├── train.py         # fits the pipeline (quantile loss 2/3)                     Ahsan Shaik
 │   ├── evaluate.py      # weighted_mae and ratio to same hour last week             Sebastiano Cuniberti
-│   └── infer.py         # predictions for tomorrow, clipped at 0                    Daniel Rodriguez
+│   ├── infer.py         # predictions for tomorrow, clipped at 0                    Daniel Rodriguez
+│   ├── tracking.py      # W&B runs, lineage, metrics, model artifact (writes)       Ahsan Shaik
+│   ├── registry.py      # resolves the prod alias, downloads the model (reads)      Ahsan Shaik
+│   └── api.py           # FastAPI service: /health, /predict, /docs                 Daniella Jimenez
+├── scripts/
+│   ├── make_demo_inference.py          # builds the TEMP demo inference file (--date, --history-days)   Sebastiano Cuniberti
+│   ├── sample_request.json             # demo request for /predict (TEMP: demo only)
+│   └── prune_env.py                    # Docker build: lists the packages serving does not need   Ahsan Shaik
 └── tests/               # one test file per module, unit and integration tests
 ```
 
-Planned in phase 2: `src/tracking.py`, `src/registry.py`, `src/api.py`, `Dockerfile`, `.dockerignore`, `conda-lock.yml`, more `scripts/` (sample request, smoke test, prod model download). Each owner adds their files to this tree in their pull request.
+Planned in phase 2: more `scripts/` (smoke test, prod model download). Each owner adds their files to this tree in their pull request.

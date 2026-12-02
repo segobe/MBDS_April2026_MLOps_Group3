@@ -49,3 +49,7 @@ reports/**
 
 # Logs: written by src/logger.py on every run, kept by CI as an artifact
 logs/
+
+# Weights & Biases: local run files (offline runs, caches), written by src/tracking.py
+wandb/
+artifacts/
