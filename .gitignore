@@ -36,8 +36,10 @@ data/**
 !data/inference/
 !data/**/.gitkeep
 !data/**/README.md
+# DVC pointers (.dvc files) are tracked; the CSVs they point to stay on DagsHub
+!data/**/*.dvc
 
-# Generated outputs (recreated by: python -m src.main)
+# Generated outputs (recreated by: dvc repro, which runs python -m src.main)
 models/**
 !models/
 !models/README.md

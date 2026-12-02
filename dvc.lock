@@ -1,0 +1,35 @@
+schema: '2.0'
+stages:
+  pipeline:
+    cmd: python -m src.main
+    deps:
+    - path: config.yaml
+      hash: md5
+      md5: ff192775104d748a950f2816e9223a0a
+      size: 3447
+    - path: data/inference/inference_input.csv
+      hash: md5
+      md5: 7f36bfb33e3efba277c2a3808ea20db7
+      size: 51865
+    - path: data/raw/hour.csv
+      hash: md5
+      md5: d50bd5a6f55131e72a7bedc334e2fce1
+      size: 1156736
+    - path: src
+      hash: md5
+      md5: d680b5ada75d49ef055a8b779472e153.dir
+      size: 64793
+      nfiles: 12
+    outs:
+    - path: data/processed/clean.csv
+      hash: md5
+      md5: 59b94bbc68981eff04f3c34e9b843255
+      size: 2978043
+    - path: models/model.joblib
+      hash: md5
+      md5: d63de0a4c26284546f30433388e9b23d
+      size: 578649
+    - path: reports/predictions.csv
+      hash: md5
+      md5: 2454933ea86c34ab39f773c4e22013f1
+      size: 935

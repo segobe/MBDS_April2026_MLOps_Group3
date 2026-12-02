@@ -1,0 +1,4 @@
+[core]
+    remote = dagshub
+['remote "dagshub"']
+    url = https://dagshub.com/segobe/MBDS_April2026_MLOps_Group3.dvc
