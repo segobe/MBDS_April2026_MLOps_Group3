@@ -389,7 +389,7 @@ It checks `/health`, posts `scripts/sample_request.json` to `/predict` (24 non-n
 | same | `RENDER_SERVICE_URL` | Variable | the service's base address, `https://<service>.onrender.com`, no trailing path |
 | GitHub > Packages > the image > Package settings | visibility | setting | **Public**, so Render can pull it without a password |
 | Render > the service > Environment | `WANDB_API_KEY`, `WANDB_ENTITY`, `WANDB_MODE=online` | env vars | only for prediction logs; the model is inside the image |
-| same | `SSL_CERT_FILE` | env var | Set in the image since `v1.0.3`; only images up to `v1.0.2` need it on Render: `/opt/env/ssl/cacert.pem`. The W&B uploader (`wandb-core`, a Go program) only trusts system certificates, which the slim image does not have; without it the upload fails with `x509: certificate signed by unknown authority` and the API logs `prediction rows not sent to W&B` |
+| same | `SSL_CERT_FILE` | env var | Set in the image since `v1.0.4`; only images up to `v1.0.3` need it on Render: `/opt/env/ssl/cacert.pem`. The W&B uploader (`wandb-core`, a Go program) only trusts system certificates, which the slim image does not have; without it the upload fails with `x509: certificate signed by unknown authority` and the API logs `prediction rows not sent to W&B` |
 
 The first release is a planned stop: Render can only run an image that exists, so `deploy` fails at "Check the deploy settings" the first time. Then: Render > New > Web Service > Existing Image > `ghcr.io/segobe/mbds_april2026_mlops_group3:<version>`, health check path `/health`, Auto-Deploy off; copy its Deploy Hook into `RENDER_DEPLOY_HOOK_URL` and its address into `RENDER_SERVICE_URL`; re-run the failed job. Every later release deploys without manual steps.
 
@@ -510,10 +510,15 @@ Every file in the repository and who owns it (`TEAM_BRIEF.md`, Owners). Generate
 
 One entry per release tag. Each entry names the model version it ships.
 
-### [1.0.3] - 2026-12-03
+### [1.0.4] - 2026-12-03
 - Business video linked in Live links
 - Docker image sets `SSL_CERT_FILE`, so live prediction batches reach W&B without a Render setting
+- Changelog and Releases record release `v1.0.3`
+- Model unchanged: `bike_demand_model:v0`
+
+### [1.0.3] - 2026-12-03
 - README: Render settings for prediction logs, Render's image tag, tracing a live prediction by its correlation ID; Releases table records the unplanned redeploy of 3 December
+- Published from `main` before the release pull request was merged, so it does not contain the video link or the image fix; both follow in `1.0.4`
 - Model unchanged: `bike_demand_model:v0`
 
 ### [1.0.2] - 2026-12-02
@@ -541,4 +546,5 @@ Every release is published from `main`; a release deploys its image to Render. A
 | `v1.0.1` (roll forward) | 2026-12-02 | `bike_demand_model:v0` | Roll forward after the drill: Run workflow with tag `v1.0.1`; `/health` reported commit `a59c3d4` again. `prod` stayed on `v0` throughout, since both releases ship the same model |
 | `v1.0.2` | 2026-12-02 | `bike_demand_model:v0` | Records the rollback drill in this table; model unchanged |
 | `v1.0.2` (redeploy) | 2026-12-03 | `bike_demand_model:v0` | **Unplanned rollback, fixed.** Reason: adding the W&B and `SSL_CERT_FILE` variables in Render redeployed the image tag stored in Render's settings (`:1.0.0`); `/health` reported commit `846a95d`. Run workflow with tag `v1.0.2` restored the release; `/health` reported `6476291` again and the first prediction batch reached W&B as an `inference` run. Render's Image URL was then set to `:1.0.2` |
-| `v1.0.3` | 2026-12-03 | `bike_demand_model:v0` | Final release: business video linked, `SSL_CERT_FILE` built into the image, Render documentation; model unchanged. Render's Image URL set to `:1.0.3` |
+| `v1.0.3` | 2026-12-03 | `bike_demand_model:v0` | Render documentation. Published from `main` (`e9f29bd`) before the release pull request was merged, so the video link and the image fix were missing; deployed without problems, `/health` reported commit `e9f29bd` |
+| `v1.0.4` | 2026-12-03 | `bike_demand_model:v0` | Final release: business video linked, `SSL_CERT_FILE` built into the image, changelog entry for `v1.0.3`; model unchanged. Render's Image URL set to `:1.0.4` |
