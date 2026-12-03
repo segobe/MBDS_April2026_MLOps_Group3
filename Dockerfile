@@ -34,13 +34,16 @@ FROM debian:trixie-slim
 ARG GIT_COMMIT=unknown
 ARG MODEL_VERSION=local
 
-# GIT_COMMIT and MODEL_VERSION appear in /health; PORT is set by Render (8000 locally)
+# GIT_COMMIT and MODEL_VERSION appear in /health; PORT is set by Render (8000 locally).
+# SSL_CERT_FILE: the W&B uploader (wandb-core, a Go program) only trusts system certificates, which slim Debian
+# does not have; without it, prediction batches fail with "x509: certificate signed by unknown authority".
 ENV PATH=/opt/env/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     GIT_COMMIT=${GIT_COMMIT} \
     MODEL_VERSION=${MODEL_VERSION} \
-    PORT=8000
+    PORT=8000 \
+    SSL_CERT_FILE=/opt/env/ssl/cacert.pem
 
 LABEL org.opencontainers.image.title="bike-demand-api" \
       org.opencontainers.image.source="https://github.com/segobe/MBDS_April2026_MLOps_Group3" \
