@@ -244,7 +244,7 @@ Metadata on each model version (the lineage fields): `git_commit`, `data_md5`, `
 
 **Read `prod`.** `src/registry.py`: `download_prod_model(cfg, destination)` resolves `prod` (or `WANDB_MODEL_ALIAS`) to a version such as `v7`, downloads `model.joblib` and returns the version; `load_prod_model(cfg)` also loads it (the API with `MODEL_SOURCE=wandb`, task 07). Without a key, or if no version carries the alias, it stops with an error naming the project, the artifact and the alias.
 
-**Trace a live prediction.** Prediction batches (`api.log_batch_size` rows, `log_prediction_batch`) are sent as `inference` runs in the same project. From a model version: its run > **Overview** > config `lineage.git_commit` (the code on GitHub) and `lineage.data_md5` (compare with `md5` in `data/raw/hour.csv.dvc`).
+**Trace a live prediction.** Prediction batches (`api.log_batch_size` rows, `log_prediction_batch`) are sent as `inference` runs in the same project. Each run holds a `predictions` table with `ts`, `prediction`, `model_version` and `correlation_id`; the same ID is in the `x-correlation-id` header of the `/predict` answer and in the service log line of that request. From a model version: its run > **Overview** > config `lineage.git_commit` (the code on GitHub) and `lineage.data_md5` (compare with `md5` in `data/raw/hour.csv.dvc`).
 
 ### Serving with FastAPI
 `src/api.py` gives the same forecast as the nightly batch, on request. It checks the request, then calls the function the pipeline also uses (`forecast_from_raw` in `src/infer.py`: clean, validate, keep the hours with empty demand, predict). It never changes the model.
@@ -388,9 +388,12 @@ It checks `/health`, posts `scripts/sample_request.json` to `/predict` (24 non-n
 | same | `WANDB_ENTITY` | Variable | `segobe-ie-university` |
 | same | `RENDER_SERVICE_URL` | Variable | the service's base address, `https://<service>.onrender.com`, no trailing path |
 | GitHub > Packages > the image > Package settings | visibility | setting | **Public**, so Render can pull it without a password |
-| Render > the service > Environment | `WANDB_API_KEY`, `WANDB_ENTITY` | env vars | only for prediction logs; the model is inside the image |
+| Render > the service > Environment | `WANDB_API_KEY`, `WANDB_ENTITY`, `WANDB_MODE=online` | env vars | only for prediction logs; the model is inside the image |
+| same | `SSL_CERT_FILE` | env var | `/opt/env/ssl/cacert.pem`: the W&B uploader (`wandb-core`, a Go program) only trusts system certificates, which the slim image does not have; without it the upload fails with `x509: certificate signed by unknown authority` and the API logs `prediction rows not sent to W&B` |
 
 The first release is a planned stop: Render can only run an image that exists, so `deploy` fails at "Check the deploy settings" the first time. Then: Render > New > Web Service > Existing Image > `ghcr.io/segobe/mbds_april2026_mlops_group3:<version>`, health check path `/health`, Auto-Deploy off; copy its Deploy Hook into `RENDER_DEPLOY_HOOK_URL` and its address into `RENDER_SERVICE_URL`; re-run the failed job. Every later release deploys without manual steps.
+
+**Keep Render's image tag current.** A release passes its image to Render through the deploy hook, but Render's own setting (Settings > Image URL) keeps the tag it was created with. Saving environment variables or a manual deploy in Render redeploys that stored tag, not the latest release. After each release or rollback, set the Image URL tag to the release that is live, and check `/health` after any change in Render.
 
 If `publish-image` fails while installing the environment with a corrupted package download (`Found incorrect downloads`), it is a transient network error: open the run and use **Re-run failed jobs**; never publish a second release for it. If the push to ghcr.io is `denied`, check Settings > Actions > General > Workflow permissions: **Read and write permissions**.
 
@@ -531,3 +534,4 @@ Every release is published from `main`; a release deploys its image to Render. A
 | `v1.0.0` (rollback) | 2026-12-02 | `bike_demand_model:v0` | **Rollback drill.** Reason: prove an earlier release can be restored in minutes. Actions > "CD - Deploy to Render" > Run workflow with tag `v1.0.0`: the guard passed, CI and the image build were skipped, Render redeployed the existing image `:1.0.0`; `/health` reported commit `846a95d` |
 | `v1.0.1` (roll forward) | 2026-12-02 | `bike_demand_model:v0` | Roll forward after the drill: Run workflow with tag `v1.0.1`; `/health` reported commit `a59c3d4` again. `prod` stayed on `v0` throughout, since both releases ship the same model |
 | `v1.0.2` | 2026-12-02 | `bike_demand_model:v0` | Records the rollback drill in this table; model unchanged |
+| `v1.0.2` (redeploy) | 2026-12-03 | `bike_demand_model:v0` | **Unplanned rollback, fixed.** Reason: adding the W&B and `SSL_CERT_FILE` variables in Render redeployed the image tag stored in Render's settings (`:1.0.0`); `/health` reported commit `846a95d`. Run workflow with tag `v1.0.2` restored the release; `/health` reported `6476291` again and the first prediction batch reached W&B as an `inference` run. Render's Image URL was then set to `:1.0.2` |
